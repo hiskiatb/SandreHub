@@ -67,7 +67,7 @@ const STEPS = [
 // (tabel config/flag) di codebase utk form ini, jadi dipakai constant
 // hardcode paling simpel. Developer tinggal ganti `false` -> `true` di
 // SINI utk buka lagi form-nya nanti, gak perlu ubah bagian lain.
-const FORM_OPEN = false;
+const FORM_OPEN = true;
 
 // Step "Visibility" (sebelum Availability) - 5 materi visibilitas, tiap item
 // dijawab Ada (1) atau Tidak Ada (0). Key dipakai jadi nama state `vis` DAN
@@ -222,9 +222,18 @@ function HeaderTitle({ showInstall, onInstallClick, installing }) {
     // (sumber "NSA Retail Competition" + tombol install kepepet/ketutup
     // di layar sempit).
     <div style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0 }}>
-      <span style={{ fontSize: 12, fontWeight: 500, color: "rgba(255,255,255,0.85)", letterSpacing: 0.6, textTransform: "uppercase" }}>
-        Form Pendaftaran
-      </span>
+      <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+        <span style={{ fontSize: 12, fontWeight: 500, color: "rgba(255,255,255,0.85)", letterSpacing: 0.6, textTransform: "uppercase" }}>
+          Form Pendaftaran
+        </span>
+        <span style={{
+          flexShrink: 0, fontSize: 9.5, fontWeight: 800, color: "#fff", letterSpacing: 0.3,
+          background: "rgba(255,255,255,0.24)", padding: "2.5px 7px", borderRadius: 999, lineHeight: 1,
+          whiteSpace: "nowrap",
+        }}>
+          Batch 2
+        </span>
+      </div>
       <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
         {/* fontSize clamp() - otomatis mengecil di layar sempit (bukan
             ukuran tetap 19px yg gampang mepet/ke-wrap), dipadukan
@@ -628,10 +637,10 @@ function PhotoGuide({ title, desc, dos, donts, refs, onCapture, onOpen }) {
               {desc && <div style={{ fontSize: 14, color: INK, lineHeight: 1.5, marginBottom: 8 }}>{desc}</div>}
 
               {hasBenarPhoto ? (
-                <img src={refs.benar} alt="" onClick={() => setLightbox(refs.benar)} style={{ width: "100%", aspectRatio: "15/8", objectFit: "cover", borderRadius: "14px 14px 0 0", border: `1px solid ${BORDER}`, borderBottom: "none", display: "block", cursor: "zoom-in" }} />
+                <img src={refs.benar} alt="" onClick={() => setLightbox(refs.benar)} style={{ width: "100%", maxHeight: 420, aspectRatio: "4/5", objectFit: "cover", borderRadius: "14px 14px 0 0", border: `1px solid ${BORDER}`, borderBottom: "none", display: "block", cursor: "zoom-in" }} />
               ) : (
                 <div style={{
-                  width: "100%", aspectRatio: "15/8", borderRadius: "14px 14px 0 0", border: `1.5px dashed ${BORDER}`, borderBottom: "none",
+                  width: "100%", maxHeight: 420, aspectRatio: "4/5", borderRadius: "14px 14px 0 0", border: `1.5px dashed ${BORDER}`, borderBottom: "none",
                   background: "#FAFAFC", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 6,
                 }}>
                   <ImageIcon size={24} color={MID} />
@@ -680,7 +689,7 @@ function PhotoGuide({ title, desc, dos, donts, refs, onCapture, onOpen }) {
                 <span style={{ fontSize: 14.5, fontWeight: 800, color: "#DC2626" }}>Contoh Foto yang Salah</span>
               </div>
               {hasSalahPhotos ? (
-                <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 8 }}>
+                <div style={{ display: "grid", gridTemplateColumns: `repeat(${Math.min(refs.salah.length, 3)}, minmax(0, 1fr))`, gap: 8 }}>
                   {refs.salah.map((r) => (
                     <div key={r.urutan}>
                       <div style={{ position: "relative" }}>
@@ -826,14 +835,16 @@ function AvailabilitySlabs({ slabs, value, onChange, brand = "pink" }) {
   );
 }
 
-function AvailabilityRow({ item, value, onChange, error }) {
+function AvailabilityRow({ item, value, onChange, error, accentColor, accentTint, accentBorder }) {
   const isIm3 = item.brand === "im3";
-  // Aksen kiri + badge brand kecil di atas desc - penguat visual kedua
-  // (selain warna badge logo) biar baris IM3 vs 3ID gak ketuker pas user
-  // buru2 ngisi 4 baris yg bentuknya mirip semua.
-  const brandColor = isIm3 ? "#C9900A" : PINK_DK;
-  const cardBg = value != null ? (isIm3 ? "rgba(255,194,14,0.05)" : "rgba(236,11,111,0.03)") : "#fff";
-  const cardBorder = error ? "#DC2626" : value != null ? (isIm3 ? "rgba(201,144,10,0.28)" : "rgba(236,11,111,0.22)") : BORDER;
+  // Aksen kiri & tint kartu sekarang ikut WARNA GRUP (accentColor - magenta
+  // utk SP, indigo utk Voucher), BUKAN warna brand lagi - krn sejak Batch 2
+  // 3ID-only cuma 1 item per grup, jadi aksennya harus nyambung sama header
+  // grup di atasnya (sebelumnya selalu magenta meski grup Voucher headernya
+  // indigo, jadi kelihatan "nabrak"/gak nyatu).
+  const brandColor = accentColor || (isIm3 ? "#C9900A" : PINK_DK);
+  const cardBg = value != null ? (accentTint || (isIm3 ? "rgba(255,194,14,0.05)" : "rgba(236,11,111,0.03)")) : "#fff";
+  const cardBorder = error ? "#DC2626" : value != null ? (accentBorder || (isIm3 ? "rgba(201,144,10,0.28)" : "rgba(236,11,111,0.22)")) : BORDER;
   return (
     <div style={{
       // Non-shorthand penuh (borderTop/Right/Bottom/Left terpisah, BUKAN
@@ -846,7 +857,7 @@ function AvailabilityRow({ item, value, onChange, error }) {
       // brand/pucat lagi) - sebelumnya border kanan-atas-bawah udah merah
       // tapi kiri masih warna brand/pucat, jadi 1 kartu kelihatan 2 warna
       // beda di sisi yg nyambung ("jelek"/gak nyatu).
-      borderLeft: `4px solid ${error ? "#DC2626" : value != null ? brandColor : (isIm3 ? "rgba(255,194,14,0.55)" : "rgba(236,11,111,0.3)")}`,
+      borderLeft: `4px solid ${error ? "#DC2626" : value != null ? brandColor : (accentBorder || (isIm3 ? "rgba(255,194,14,0.55)" : "rgba(236,11,111,0.3)"))}`,
       background: cardBg, padding: 15,
       boxShadow: value != null ? "0 2px 8px rgba(20,18,28,0.04)" : "0 1px 3px rgba(20,18,28,0.03)",
       transition: "background .25s ease, border-color .25s ease, box-shadow .25s ease",
@@ -2455,7 +2466,8 @@ export default function AuditOutletFormPage() {
                     return (
                       <div key={item.key} style={{ marginBottom: i === items.length - 1 ? 0 : 10 }}>
                         <AvailabilityRow item={item} value={val} onChange={setVal}
-                          error={attempted2 && val === null} />
+                          error={attempted2 && val === null}
+                          accentColor={meta.color} accentTint={meta.tint} accentBorder={meta.border} />
                       </div>
                     );
                   })}

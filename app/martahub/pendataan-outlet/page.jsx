@@ -19,7 +19,7 @@
  *      cocok ke ID IM3 ATAU ID 3ID.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Check, CheckCircle2, ChevronDown, ClipboardList, Download, Image as ImageIcon, Images, Link2, Loader2, Package, RefreshCw, Search, Store, Trash2, Upload, UploadCloud, X, XCircle } from "lucide-react";
+import { Check, CheckCircle2, ChevronDown, ClipboardList, Download, Image as ImageIcon, Images, Link2, Loader2, Package, RefreshCw, Search, Star, Store, Trash2, Upload, UploadCloud, X, XCircle } from "lucide-react";
 import MartaShell, { T } from "../components/MartaShell";
 import { readWorkbook, deriveTable } from "../../../lib/martaSiteImport";
 import { passesRow, optionsFor, FilterTh, FilterMenu } from "../../dashboard/components/MFTS_TableFilter";
@@ -29,6 +29,7 @@ import {
   aoRunZipJob,
   aoListPhotos, aoListReferencePhotos, aoListSubmissions, aoPublicUrl, aoSetRadiusSetting,
   aoUpdateReferencePhotoLabel, aoUploadReferencePhoto,
+  aoSetSubmissionScore, aoListTopScores,
 } from "../../../lib/ao";
 
 const FONT = `"DM Sans",-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,system-ui,sans-serif`;
@@ -137,6 +138,7 @@ function TabBar({ tab, setTab }) {
     { key: "submission", label: "Data Submission", icon: <ClipboardList size={14} /> },
     { key: "outlet", label: "Data Outlet", icon: <Store size={14} /> },
     { key: "reference", label: "Foto Referensi", icon: <ImageIcon size={14} /> },
+    { key: "penilaian", label: "Penilaian", icon: <Star size={14} /> },
   ];
   return (
     <div style={{ display: "flex", gap: 6, marginBottom: 16, borderBottom: `1px solid ${BORDER}` }}>
@@ -165,6 +167,7 @@ export default function PendataanOutletPage() {
           {tab === "submission" && <SubmissionBody />}
           {tab === "outlet" && <OutletMasterBody />}
           {tab === "reference" && <ReferencePhotoBody />}
+          {tab === "penilaian" && <PenilaianBody />}
         </>
       )}
     </MartaShell>
@@ -1552,6 +1555,300 @@ function RefSlot({ jenis, kind, urutan, row, uploading, onPick, labelDraft, onLa
         <input id={inputId} type="file" accept="image/*" style={{ display: "none" }}
           onChange={(e) => { const f = e.target.files?.[0]; if (f) onPick(jenis, kind, urutan, f); e.target.value = ""; }} />
       </div>
+    </div>
+  );
+}
+
+// ── Tab 4: Penilaian (skor 0-100 per submission) ────────────────────────────
+// Konsep (permintaan user): list submission di kiri (bisa difilter
+// kabupaten/kota & diurutkan termasuk "belum dinilai dulu" supaya mudah
+// menilai ribuan baris satu-satu), kanan menampilkan foto2 yg dikirim (grid
+// kecil rapi, max 4 foto/baris - 3 etalase + 1 tampak depan), pembanding
+// "Top 3" skor tertinggi (bisa difilter per kabupaten/kota), dan INPUT ANGKA
+// yg auto-focus + submit via Enter (lebih cepat drpd slider utk menilai
+// banyak baris berturut-turut) - slider cuma visual bantu, tetap sinkron.
+
+const PENILAIAN_SORT_OPTS = [
+  { key: "belum", label: "Belum Dinilai Dulu" },
+  { key: "terbaru", label: "Terbaru" },
+  { key: "tertinggi", label: "Skor Tertinggi" },
+  { key: "terendah", label: "Skor Terendah" },
+];
+
+function ScoreBadge({ score, compact }) {
+  if (score == null) {
+    return <span style={{ fontSize: compact ? 10 : 11, fontWeight: 700, color: T.lo, background: "#F3F2F7", border: `1px solid ${BORDER}`, borderRadius: 999, padding: compact ? "1.5px 7px" : "2px 9px", flexShrink: 0 }}>Belum dinilai</span>;
+  }
+  const color = score >= 80 ? "#16A34A" : score >= 50 ? "#D97706" : "#DC2626";
+  return <span style={{ fontSize: compact ? 11 : 11.5, fontWeight: 800, color: "#fff", background: color, borderRadius: 999, padding: compact ? "2px 8px" : "3px 10px", flexShrink: 0 }}>{score}</span>;
+}
+
+/** 1 foto kecil dlm grid penilaian - badge jenis (Etalase N / Tampak Depan) di pojok. */
+function PenilaianThumb({ photo }) {
+  const label = photo.jenis === "etalase" ? `Etalase ${photo.urutan}` : "Tampak Depan";
+  return (
+    <a href={photo.url} target="_blank" rel="noopener noreferrer" style={{ position: "relative", display: "block" }}>
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img src={photo.url} alt={label} style={{ width: "100%", aspectRatio: "1", objectFit: "cover", borderRadius: 9, border: `1px solid ${BORDER}`, display: "block" }} />
+      <div style={{ position: "absolute", bottom: 4, left: 4, right: 4, fontSize: 9.5, fontWeight: 700, color: "#fff", background: "rgba(0,0,0,0.6)", borderRadius: 6, padding: "2px 6px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{label}</div>
+    </a>
+  );
+}
+
+function PenilaianBody() {
+  const [rows, setRows] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [search, setSearch] = useState("");
+  const [districtFilter, setDistrictFilter] = useState("");
+  const [sortMode, setSortMode] = useState("belum");
+  const [selectedId, setSelectedId] = useState(null);
+
+  const [photos, setPhotos] = useState([]);
+  const [photosLoading, setPhotosLoading] = useState(false);
+
+  const [topDistrict, setTopDistrict] = useState(""); // "" = ikut district submission terpilih
+  const [topScores, setTopScores] = useState([]);
+  const [topLoading, setTopLoading] = useState(false);
+
+  const [scoreText, setScoreText] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const scoreInputRef = useRef(null);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const data = await aoListSubmissions({});
+      setRows(data);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+  useEffect(() => { load(); }, [load]);
+
+  const districts = useMemo(() => {
+    const set = new Set();
+    rows.forEach((r) => { if (r.district) set.add(r.district); });
+    return Array.from(set).sort();
+  }, [rows]);
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    let list = rows;
+    if (districtFilter) list = list.filter((r) => r.district === districtFilter);
+    if (q) list = list.filter((r) => [r.nama_outlet, r.id_outlet, r.nama_sender].filter(Boolean).some((v) => String(v).toLowerCase().includes(q)));
+    const sorted = [...list];
+    if (sortMode === "terbaru") sorted.sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+    else if (sortMode === "tertinggi") sorted.sort((a, b) => (b.score ?? -1) - (a.score ?? -1));
+    else if (sortMode === "terendah") sorted.sort((a, b) => (a.score ?? 101) - (b.score ?? 101));
+    else sorted.sort((a, b) => (a.score == null ? -1 : 1) - (b.score == null ? -1 : 1) || new Date(b.created_at) - new Date(a.created_at));
+    return sorted;
+  }, [rows, search, districtFilter, sortMode]);
+
+  const selected = useMemo(() => rows.find((r) => r.id === selectedId) || null, [rows, selectedId]);
+  const selectedIndex = useMemo(() => filtered.findIndex((r) => r.id === selectedId), [filtered, selectedId]);
+
+  const loadTopScores = useCallback(async (excludeId, district) => {
+    setTopLoading(true);
+    try {
+      const top = await aoListTopScores(3, excludeId, district || null);
+      setTopScores(top);
+    } finally {
+      setTopLoading(false);
+    }
+  }, []);
+
+  const selectRow = useCallback(async (row) => {
+    setSelectedId(row.id);
+    setSaved(false);
+    setScoreText(row.score != null ? String(row.score) : "");
+    setTopDistrict("");
+    setPhotosLoading(true);
+    setPhotos([]);
+    try {
+      const p = await aoListPhotos(row.id);
+      setPhotos(p);
+    } finally {
+      setPhotosLoading(false);
+    }
+    loadTopScores(row.id, row.district);
+    requestAnimationFrame(() => { scoreInputRef.current?.focus(); scoreInputRef.current?.select(); });
+  }, [loadTopScores]);
+
+  // ganti filter district khusus pembanding "Top 3" (independen dari district submission)
+  useEffect(() => {
+    if (!selected) return;
+    loadTopScores(selected.id, topDistrict || selected.district);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [topDistrict]);
+
+  const sortedPhotos = useMemo(() => {
+    const et = photos.filter((p) => p.jenis === "etalase").sort((a, b) => a.urutan - b.urutan);
+    const tp = photos.filter((p) => p.jenis === "tapak_depan").sort((a, b) => a.urutan - b.urutan);
+    return [...et, ...tp];
+  }, [photos]);
+
+  const saveScore = useCallback(async (advance) => {
+    if (!selected) return;
+    const n = scoreText.trim() === "" ? null : Math.max(0, Math.min(100, Math.round(Number(scoreText))));
+    if (scoreText.trim() !== "" && Number.isNaN(Number(scoreText))) return;
+    setSaving(true);
+    setSaved(false);
+    try {
+      await aoSetSubmissionScore(selected.id, n);
+      setRows((rs) => rs.map((r) => (r.id === selected.id ? { ...r, score: n } : r)));
+      setSaved(true);
+      loadTopScores(selected.id, topDistrict || selected.district);
+      if (advance) {
+        const list = filtered; // list SEBELUM re-sort akibat skor baru (urutan stabil utk lanjut)
+        const idx = list.findIndex((r) => r.id === selected.id);
+        const next = list[idx + 1];
+        if (next) selectRow({ ...next, score: n != null && next.id === selected.id ? n : next.score });
+      }
+    } finally {
+      setSaving(false);
+    }
+  }, [selected, scoreText, filtered, loadTopScores, topDistrict, selectRow]);
+
+  const handleScoreKeyDown = useCallback((e) => {
+    if (e.key === "Enter") { e.preventDefault(); saveScore(true); }
+  }, [saveScore]);
+
+  const sliderVal = scoreText.trim() === "" || Number.isNaN(Number(scoreText)) ? 0 : Math.max(0, Math.min(100, Number(scoreText)));
+  const sliderColor = sliderVal >= 80 ? "#16A34A" : sliderVal >= 50 ? "#D97706" : "#DC2626";
+  const scoredCount = rows.filter((r) => r.score != null).length;
+
+  return (
+    <div style={{ display: "flex", gap: 16, alignItems: "flex-start" }}>
+      {/* List kiri */}
+      <Card style={{ width: 300, flexShrink: 0, padding: 0, overflow: "hidden" }}>
+        <div style={{ padding: 12, borderBottom: `1px solid ${BORDER}`, display: "flex", flexDirection: "column", gap: 8 }}>
+          <div style={{ position: "relative" }}>
+            <Search size={14} style={{ position: "absolute", left: 10, top: 10, color: T.lo }} />
+            <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Cari outlet / sender..."
+              style={{ width: "100%", boxSizing: "border-box", padding: "8px 10px 8px 30px", borderRadius: 9, border: `1px solid ${BORDER}`, fontSize: 12.5, fontFamily: FONT, outline: "none" }} />
+          </div>
+          <div style={{ display: "flex", gap: 6 }}>
+            <select value={districtFilter} onChange={(e) => setDistrictFilter(e.target.value)}
+              style={{ flex: 1, minWidth: 0, boxSizing: "border-box", padding: "7px 8px", borderRadius: 9, border: `1px solid ${BORDER}`, fontSize: 12, fontFamily: FONT, outline: "none", background: "#fff", color: T.hi }}>
+              <option value="">Semua Kab/Kota</option>
+              {districts.map((d) => <option key={d} value={d}>{d}</option>)}
+            </select>
+            <select value={sortMode} onChange={(e) => setSortMode(e.target.value)}
+              style={{ flex: 1, minWidth: 0, boxSizing: "border-box", padding: "7px 8px", borderRadius: 9, border: `1px solid ${BORDER}`, fontSize: 12, fontFamily: FONT, outline: "none", background: "#fff", color: T.hi }}>
+              {PENILAIAN_SORT_OPTS.map((o) => <option key={o.key} value={o.key}>{o.label}</option>)}
+            </select>
+          </div>
+          <div style={{ fontSize: 11, color: T.lo }}>{scoredCount.toLocaleString("id-ID")} / {rows.length.toLocaleString("id-ID")} sudah dinilai</div>
+        </div>
+        <div style={{ maxHeight: 600, overflow: "auto" }}>
+          {loading ? (
+            <div style={{ padding: 18, color: T.lo, fontSize: 13 }}>Memuat...</div>
+          ) : filtered.length === 0 ? (
+            <div style={{ padding: 18, color: T.lo, fontSize: 13 }}>Tidak ada submission.</div>
+          ) : (
+            filtered.map((r) => (
+              <div key={r.id} onClick={() => selectRow(r)}
+                style={{
+                  padding: "9px 12px", cursor: "pointer", borderBottom: `1px solid ${BORDER}`,
+                  background: selectedId === r.id ? "#F3F0FF" : "#fff",
+                }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 8 }}>
+                  <div style={{ fontWeight: 700, fontSize: 12.5, color: T.hi, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{r.nama_outlet || "-"}</div>
+                  <ScoreBadge score={r.score} compact />
+                </div>
+                <div style={{ fontSize: 11, color: T.lo, marginTop: 2, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{r.id_outlet || "-"} · {r.district || "-"}</div>
+              </div>
+            ))
+          )}
+        </div>
+      </Card>
+
+      {/* Detail kanan */}
+      <Card style={{ flex: 1, minWidth: 0 }}>
+        {!selected ? (
+          <div style={{ color: T.lo, fontSize: 13.5, padding: "40px 0", textAlign: "center" }}>Pilih 1 submission di kiri untuk mulai menilai.</div>
+        ) : (
+          <>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 12 }}>
+              <div>
+                <div style={{ fontWeight: 800, fontSize: 15, color: T.hi }}>{selected.nama_outlet || "-"}</div>
+                <div style={{ fontSize: 12, color: T.lo }}>{selected.id_outlet || "-"} · {selected.nama_sender || "-"} · {selected.district || "-"}</div>
+              </div>
+              <div style={{ fontSize: 11, color: T.lo, fontWeight: 700 }}>{selectedIndex >= 0 ? `${selectedIndex + 1} / ${filtered.length}` : ""}</div>
+            </div>
+
+            {/* Grid foto kecil & rapi - max 4 per baris */}
+            <div style={{ marginBottom: 16 }}>
+              {photosLoading ? (
+                <div style={{ color: T.lo, fontSize: 13 }}>Memuat foto...</div>
+              ) : sortedPhotos.length === 0 ? (
+                <div style={{ color: T.lo, fontSize: 13 }}>Tidak ada foto pada submission ini.</div>
+              ) : (
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(4, minmax(0,1fr))", gap: 7, maxWidth: 420 }}>
+                  {sortedPhotos.map((p, i) => <PenilaianThumb key={i} photo={p} />)}
+                </div>
+              )}
+            </div>
+
+            {/* Input skor - angka + Enter utk simpan & lanjut ke baris berikutnya */}
+            <div style={{ border: `1px solid ${BORDER}`, borderRadius: 12, padding: "12px 14px", marginBottom: 16, background: "#FAFAFC" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+                <input ref={scoreInputRef} type="number" min={0} max={100} value={scoreText}
+                  onChange={(e) => { setScoreText(e.target.value); setSaved(false); }}
+                  onKeyDown={handleScoreKeyDown}
+                  placeholder="0-100"
+                  style={{ width: 84, boxSizing: "border-box", padding: "8px 10px", borderRadius: 10, border: `1.5px solid ${sliderColor}`, fontSize: 20, fontWeight: 800, fontFamily: FONT, color: sliderColor, outline: "none", textAlign: "center" }} />
+                <input type="range" min={0} max={100} step={1} value={sliderVal}
+                  onChange={(e) => { setScoreText(e.target.value); setSaved(false); }}
+                  style={{ flex: 1, accentColor: sliderColor, cursor: "pointer" }} />
+                <Btn onClick={() => saveScore(true)} disabled={saving} compact>
+                  {saving ? <Loader2 size={13} style={{ animation: "spin 1s linear infinite" }} /> : <CheckCircle2 size={13} />}
+                  Simpan &amp; Lanjut
+                </Btn>
+              </div>
+              <div style={{ fontSize: 11, color: T.lo, marginTop: 7 }}>
+                Ketik angka lalu tekan <b>Enter</b> utk simpan &amp; otomatis pindah ke submission berikutnya.
+                {saved && <span style={{ color: "#16A34A", fontWeight: 700, marginLeft: 8 }}>Tersimpan ✓</span>}
+              </div>
+            </div>
+
+            {/* Top-3 pembanding, filter per kabupaten/kota */}
+            <div>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
+                <div style={{ fontSize: 11.5, fontWeight: 800, color: T.mid, textTransform: "uppercase", letterSpacing: 0.4 }}>Top 3 Penilaian</div>
+                <select value={topDistrict} onChange={(e) => setTopDistrict(e.target.value)}
+                  style={{ boxSizing: "border-box", padding: "5px 8px", borderRadius: 8, border: `1px solid ${BORDER}`, fontSize: 11.5, fontFamily: FONT, outline: "none", background: "#fff", color: T.hi }}>
+                  <option value="">{selected.district ? `Semua Kab/Kota` : "Semua Kab/Kota"}</option>
+                  {districts.map((d) => <option key={d} value={d}>{d}{d === selected.district ? " (sama)" : ""}</option>)}
+                </select>
+              </div>
+              {topLoading ? (
+                <div style={{ color: T.lo, fontSize: 12.5 }}>Memuat...</div>
+              ) : topScores.length === 0 ? (
+                <div style={{ color: T.lo, fontSize: 12.5 }}>Belum ada penilaian{topDistrict ? ` di ${topDistrict}` : ""}.</div>
+              ) : (
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 8, maxWidth: 420 }}>
+                  {topScores.map((t, i) => (
+                    <div key={t.id} style={{ border: `1px solid ${BORDER}`, borderRadius: 10, overflow: "hidden", background: "#fff" }}>
+                      <div style={{ position: "relative", aspectRatio: "1", background: "#EFEDF5" }}>
+                        {t.thumbUrl && (
+                          // eslint-disable-next-line @next/next/no-img-element
+                          <img src={t.thumbUrl} alt="" style={{ width: "100%", height: "100%", objectFit: "cover" }} />
+                        )}
+                        <div style={{ position: "absolute", top: 4, left: 4, fontSize: 9.5, fontWeight: 800, color: "#fff", background: "rgba(0,0,0,0.55)", borderRadius: 999, padding: "1.5px 6px" }}>#{i + 1}</div>
+                        <div style={{ position: "absolute", top: 4, right: 4, fontSize: 10.5, fontWeight: 800, color: "#fff", background: T.primary, borderRadius: 999, padding: "1.5px 7px" }}>{t.score}</div>
+                      </div>
+                      <div style={{ padding: "5px 7px", fontSize: 10.5, fontWeight: 700, color: T.hi, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{t.nama_outlet || "-"}</div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </>
+        )}
+      </Card>
+      <style>{`@keyframes spin { to { transform: rotate(360deg); } }`}</style>
     </div>
   );
 }
