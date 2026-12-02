@@ -740,8 +740,11 @@ Sales Performance Management Sumatera`;
         async function loadTemplates(pilih) {
             try {
                 const res = await fetch('/api/mdi/templates');
-                const data = await res.json();
-                if (!data.success) throw new Error(data.error);
+                let data;
+                try { data = await res.json(); } catch (e) { throw new Error('Server mengembalikan respons tidak valid (HTTP ' + res.status + ').'); }
+                if (!data.success) throw new Error((data.error || ('HTTP ' + res.status)) + (res.status === 401 || res.status === 403 ? ' Silakan muat ulang SandraHub lalu login lagi.' : ''));
+                const gagalLama = $('templateLoadError');
+                if (gagalLama) gagalLama.remove();
                 templates = data.data;
                 defaultPembuka = data.default_pembuka;
                 defaultKetentuan = data.default_ketentuan;
@@ -752,7 +755,18 @@ Sales Performance Management Sumatera`;
                 $('templateSelect').dispatchEvent(new Event('change'));
                 renderTemplateList();
             } catch (err) {
-                $('templateSelect').innerHTML = '<option value="">Gagal memuat template</option>';
+                // [SandraHub] Tampilkan alasan gagal (mis. sesi habis / database belum siap) + coba lagi.
+                $('templateSelect').innerHTML = '<option value="">⚠️ Gagal memuat template</option>';
+                let info = $('templateLoadError');
+                if (!info) {
+                    info = document.createElement('div');
+                    info.id = 'templateLoadError';
+                    info.style.cssText = 'margin-top:8px;padding:10px 12px;border-radius:8px;font-size:13px;line-height:1.5;background:#FEECEC !important;color:#B3121A !important;border:1px solid #F8B4B6;';
+                    $('templateSelect').parentNode.appendChild(info);
+                }
+                info.innerHTML = '<b style="color:#B3121A !important;">Template tidak bisa dimuat dari sistem.</b><br>' + esc((err && err.message) || 'Server tidak merespons.')
+                    + '<br><button type="button" id="btnRetryTemplateMdi" style="margin-top:8px;padding:6px 12px;border-radius:6px;border:1px solid #B3121A !important;background:#FFFFFF !important;color:#B3121A !important;font-weight:600;cursor:pointer;box-shadow:none !important;">↻ Coba lagi</button>';
+                $('btnRetryTemplateMdi').onclick = function () { info.remove(); $('templateSelect').innerHTML = '<option value="">Memuat template...</option>'; loadTemplates(pilih); };
             }
         }
         $('templateSelect').addEventListener('change', function() {
