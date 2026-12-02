@@ -414,8 +414,11 @@
   }
   /* ======================= HTML email (tema SandraHub) ======================= */
   // Semua gaya inline + tabel (klien email seperti Outlook membuang <style>, flex, dan gradient).
-  var F = 'font-family:Arial,sans-serif;';
-  var C = { ink: '#1F1F24', body: '#4D4D4F', muted: '#6B6B78', line: '#E6E6EC', bg: '#F4F4F7', card: '#FFFFFF', dark: '#16161B', teal: '#32BCAD', tealDk: '#1E8C80', magenta: '#C6168D', yellow: '#FFCB05', red: '#ED1C24' };
+  // Font SandraHub = DM Sans. Klien email yang tidak punya DM Sans memakai Segoe UI (Windows) / San Francisco (Mac).
+  var FS = "'DM Sans','Segoe UI',-apple-system,BlinkMacSystemFont,Helvetica,Arial,sans-serif";
+  var F = 'font-family:' + FS + ';';
+  // Warna mengikuti token tk() dashboard SandraHub (mode terang) + aksen merah-magenta brand.
+  var C = { ink: '#1A1A1D', body: '#3A3A42', muted: '#5A5A68', lo: '#8A8A96', line: '#E2E2E6', bg: '#F5F5F6', card: '#FFFFFF', dark: '#0D0D0E', teal: '#C6168D', tealDk: '#A3126F', magenta: '#C6168D', red: '#ED1C24', yellow: '#FFCB05', soft: '#FBF2F8', softLine: '#F2DCEB' };
   // Warna status standar laporan performa (RAG): isi solid hijau / kuning-amber / merah.
   var BAR = { g: '#12A150', y: '#E0A100', o: '#EE6A1F', r: '#E03A2F', na: '#D5D5DD' };
   // Gaya status mengikuti contoh Saila: latar lembut + teks/titik berwarna tegas.
@@ -458,7 +461,7 @@
   // Pill di dalam kalimat (span). Outlook Windows mengabaikan padding pada span, jadi diberi border warna sama sebagai "padding".
   function pill(v) { var b = band(v), p = PILL[b]; return '<span style="' + F + 'display:inline-block;background-color:' + p[0] + ';border:2px solid ' + p[0] + ';color:' + p[1] + ';font-weight:bold;font-size:12px;padding:1px 7px;border-radius:999px;white-space:nowrap;"><span style="color:' + DOT[b] + ';">&#9679;</span>&nbsp;' + pct(v) + '</span>'; }
   // Pill ringkas untuk sel tabel & grafik (markup kecil supaya email tidak terpotong Gmail >102 KB).
-  function pillS(v) { var b = band(v), p = PILL[b]; return '<span style="background-color:' + p[0] + ';border:2px solid ' + p[0] + ';color:' + p[1] + ';font:bold 11px Arial,sans-serif;border-radius:9px;white-space:nowrap;"><span style="color:' + DOT[b] + ';">&#9679;</span>&nbsp;' + pct(v) + '</span>'; }
+  function pillS(v) { var b = band(v), p = PILL[b]; return '<span style="background-color:' + p[0] + ';border:2px solid ' + p[0] + ';color:' + p[1] + ';font-weight:bold;font-size:11px;' + F + 'border-radius:9px;white-space:nowrap;"><span style="color:' + DOT[b] + ';">&#9679;</span>&nbsp;' + pct(v) + '</span>'; }
   // Pill sebagai tabel kecil: tampil rapi juga di Outlook Windows (mesin Word).
   function pillBox(v, size, align) {
     var p = PILL[band(v)], big = size > 14;
@@ -495,12 +498,12 @@
     var inner = EW - 4 - 36;
     return '<table role="presentation" width="' + EW + '" cellpadding="0" cellspacing="0" style="width:' + EW + 'px;border-collapse:collapse;table-layout:fixed;margin:14px 0 6px 0;"><tr>'
       + '<td width="4" style="width:4px;' + TD0 + 'background:' + C.teal + ';">&nbsp;</td>'
-      + '<td width="' + (EW - 4) + '" style="' + F + 'background:#EEF9F7;padding:14px 18px;border-radius:0 12px 12px 0;">'
+      + '<td width="' + (EW - 4) + '" style="' + F + 'background:' + C.soft + ';padding:14px 18px;border-radius:0 12px 12px 0;">'
       + '<div style="font-size:12px;font-weight:bold;color:' + C.tealDk + ';text-transform:uppercase;letter-spacing:.6px;margin-bottom:8px;">' + esc(judul || 'Insight') + '</div>'
       + '<table role="presentation" width="' + inner + '" cellpadding="0" cellspacing="0" style="width:' + inner + 'px;border-collapse:collapse;table-layout:fixed;">'
       + list.map(function (t, i) {
         var m = String(t).match(/^([^:]{1,24})::/);
-        var bt = i ? 'border-top:1px solid #D7EEEA;' : '';
+        var bt = i ? 'border-top:1px solid ' + C.softLine + ';' : '';
         return '<tr><td width="100" valign="top" style="' + F + 'width:100px;font-size:11px;font-weight:bold;color:' + C.tealDk + ';text-transform:uppercase;letter-spacing:.5px;padding:7px 10px 7px 0;' + bt + '">' + esc(m ? m[1] : '') + '</td>'
           + '<td width="' + (inner - 100) + '" valign="top" style="' + F + 'font-size:13.5px;color:' + C.body + ';line-height:1.8;padding:4px 0;word-wrap:break-word;' + bt + '">' + insHtml(t) + '</td></tr>';
       }).join('') + '</table>'
@@ -510,7 +513,7 @@
   function mBars(items) {
     var NW = 170, VW = 90, BW = EW - NW - VW;
     return '<table role="presentation" width="' + EW + '" cellpadding="0" cellspacing="0" style="width:' + EW + 'px;border-collapse:collapse;table-layout:fixed;">' + items.map(function (it) {
-      return '<tr><td width="' + NW + '" style="font:12.5px Arial,sans-serif;color:' + C.ink + ';padding:5px 10px 5px 0;">' + esc(it.nama) + (it.sub ? '<div style="font-size:10.5px;color:' + C.muted + ';">' + esc(it.sub) + '</div>' : '') + '</td>'
+      return '<tr><td width="' + NW + '" style="font-size:12.5px;' + F + 'color:' + C.ink + ';padding:5px 10px 5px 0;">' + esc(it.nama) + (it.sub ? '<div style="font-size:10.5px;color:' + C.muted + ';">' + esc(it.sub) + '</div>' : '') + '</td>'
         + '<td width="' + BW + '" style="padding:5px 0;">' + mBar(it.v, 10, BW) + '</td>'
         + '<td width="' + VW + '" align="right" style="padding:5px 0;white-space:nowrap;">' + pillS(it.v) + '</td></tr>';
     }).join('') + '</table>';
@@ -545,7 +548,7 @@
     rows.forEach(function (r, i) {
       var last = i === rows.length - 1, bg = i % 2 ? '#FAFAFC' : '#FFFFFF';
       html += '<tr bgcolor="' + bg + '">' + cols.map(function (c, ci) {
-        var v = c.get(r), st = 'font:12.5px Arial,sans-serif;color:' + C.body + ';padding:7px 6px' + (ci === 0 ? ' 7px 12px' : '') + ';' + (last ? '' : 'border-bottom:1px solid #F0F0F4;');
+        var v = c.get(r), st = 'font-size:12.5px;' + F + 'color:' + C.body + ';padding:7px 6px' + (ci === 0 ? ' 7px 12px' : '') + ';' + (last ? '' : 'border-bottom:1px solid #F0F0F4;');
         if (c.kind === 'pct') return '<td align="right" style="' + st + 'white-space:nowrap;">' + pillS(v) + '</td>';
         if (c.kind === 'num') return '<td align="right" style="' + st + 'white-space:nowrap;">' + fmt(v) + '</td>';
         return '<td style="' + st + 'word-wrap:break-word;' + (c.bold ? 'font-weight:bold;color:' + C.ink + ';' : '') + '">' + esc(v) + '</td>';
@@ -562,18 +565,20 @@
   function wrap(inner, head) { return outlookify(wrapRaw(inner, head)); }
   function wrapRaw(inner, head) {
     head = head || {};
+    // Garis merah→magenta (gradien brand SandraHub, dibuat bertahap karena gradien CSS tidak didukung Outlook).
+    var GRAD = ['#ED1C24', '#E51B3F', '#DD1A57', '#D5186E', '#CD1780', '#C6168D'];
     var stripe = '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;"><tr>'
-      + '<td width="34%" style="height:4px;font-size:1px;line-height:4px;background:' + C.teal + ';">&nbsp;</td>'
-      + '<td width="33%" style="height:4px;font-size:1px;line-height:4px;background:' + C.yellow + ';">&nbsp;</td>'
-      + '<td width="33%" style="height:4px;font-size:1px;line-height:4px;background:' + C.magenta + ';">&nbsp;</td></tr></table>';
-    return '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;background:' + C.bg + ';"><tr><td align="center" style="padding:24px 12px;">'
+      + GRAD.map(function (c) { return '<td width="' + (100 / GRAD.length).toFixed(2) + '%" height="4" style="height:4px;font-size:1px;line-height:4px;background:' + c + ';">&nbsp;</td>'; }).join('') + '</tr></table>';
+    // Outlook Windows: kalau font pertama (DM Sans) tidak ada, Outlook bisa jatuh ke Times New Roman. Paksa Segoe UI di Outlook.
+    return '<!--[if mso]><style type="text/css">body, table, td, th, div, p, span, b, a { font-family: "Segoe UI", Arial, sans-serif !important; }</style><![endif]-->'
+      + '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;background:' + C.bg + ';"><tr><td align="center" style="padding:24px 12px;">'
       + '<!--[if mso]><table role="presentation" width="820" align="center" cellpadding="0" cellspacing="0"><tr><td><![endif]-->'
       + '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:separate;max-width:820px;background:#FFFFFF;border:1px solid ' + C.line + ';border-radius:16px;">'
       + '<tr><td style="padding:0;">' + stripe + '</td></tr>'
       + '<tr><td style="' + F + 'background:' + C.dark + ';padding:22px 28px;">'
-      + '<div style="font-size:11px;font-weight:bold;letter-spacing:1.2px;text-transform:uppercase;color:' + C.teal + ';">SandraHub · Smart Mail Sumatera</div>'
-      + '<div style="font-size:24px;font-weight:bold;color:#fff;margin-top:6px;">' + esc(head.title || 'Performance Report') + '</div>'
-      + (head.sub ? '<div style="font-size:13px;color:#B9B9C6;margin-top:4px;">' + esc(head.sub) + '</div>' : '')
+      + '<div style="font-size:13px;font-weight:bold;letter-spacing:-0.2px;color:#F2F2F3;">Sandra<span style="color:#EC3D9C;">Hub</span> <span style="font-weight:normal;color:#8A8A96;">· Smart Mail Sumatera</span></div>'
+      + '<div style="font-size:24px;font-weight:bold;letter-spacing:-0.3px;color:#F2F2F3;margin-top:8px;">' + esc(head.title || 'Performance Report') + '</div>'
+      + (head.sub ? '<div style="font-size:13px;color:#8A8A96;margin-top:4px;">' + esc(head.sub) + '</div>' : '')
       + '</td></tr>'
       + '<tr><td width="820" style="' + F + 'padding:26px 28px 10px 28px;">' + inner + '</td></tr>'
       + '<tr><td style="' + F + 'padding:16px 28px 22px 28px;border-top:1px solid ' + C.line + ';font-size:11.5px;color:' + C.muted + ';line-height:1.6;">'
@@ -870,7 +875,10 @@
   css.textContent = [
     '.pf-sec{ margin-top:18px; }',
     '.pf-cards{ display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:12px; }',
-    '.pf-card{ border:1px solid var(--line); border-radius:14px; padding:14px 16px; background:var(--surf2); }',
+    '.pf-card{ position:relative; overflow:hidden; border:1px solid var(--line); border-radius:14px; padding:16px 16px 14px; background:var(--surf); box-shadow:var(--shadow1); }',
+    '.pf-card::before{ content:""; position:absolute; left:0; top:0; right:0; height:3px; background:linear-gradient(90deg,#ED1C24,#C6168D); }',
+    '.pf-box{ box-shadow:var(--shadow1); }',
+    '.pf-box h4{ font-weight:700; letter-spacing:-0.01em; }',
     '.pf-card .l{ font-size:11px; font-weight:700; letter-spacing:.05em; text-transform:uppercase; color:var(--muted); }',
     '.pf-card .v{ font-size:26px; font-weight:800; margin-top:4px; font-family:var(--font-brand); }',
     '.pf-card .s{ font-size:12px; color:var(--muted); margin-top:2px; }',
@@ -897,7 +905,7 @@
     '.pf-bar .t i{ position:absolute; left:0; top:0; bottom:0; border-radius:6px; }',
     '.pf-bar .t b{ position:absolute; top:-2px; bottom:-2px; width:2px; background:var(--ink2); opacity:.45; }',
     '.pf-bar .p{ text-align:right; font-weight:700; font-variant-numeric:tabular-nums; }',
-    '.pf-i-g, .pf-i-y, .pf-i-o, .pf-i-r{ background:var(--ioh-teal); } .pf-i-na{ background:var(--line); }',
+    '.pf-i-g, .pf-i-y, .pf-i-o, .pf-i-r{ background:linear-gradient(90deg,#ED1C24,#C6168D); } .pf-i-na{ background:var(--line); }',
     '.pf-s-g{ background:#12A150; } .pf-s-y{ background:#E0A100; } .pf-s-r{ background:#E03A2F; }',
     '.pf-card .v .pf-pill{ font-size:24px; padding:4px 12px; border-radius:10px; }',
     '.pf-reg{ display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; }',
@@ -921,7 +929,7 @@
     '.pf-toolbar select{ width:auto; min-width:200px; }',
     '.pf-jenis{ display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:10px; }',
     '.pf-jenis label{ border:1px solid var(--line); border-radius:12px; padding:12px 14px; cursor:pointer; background:var(--surf2); display:block; }',
-    '.pf-jenis label.on{ border-color:var(--teal); box-shadow:0 0 0 2px var(--good-bd); background:var(--surf); }',
+    '.pf-jenis label.on{ border-color:#C6168D; box-shadow:0 0 0 2px rgba(198,22,141,.22); background:var(--surf); }',
     '.pf-jenis input{ margin-right:8px; }',
     '.pf-jenis small{ display:block; color:var(--muted); margin-top:4px; line-height:1.45; }',
     '.pf-match{ margin-top:10px; font-size:12.5px; padding:9px 12px; border-radius:10px; border:1px solid var(--line); }',
