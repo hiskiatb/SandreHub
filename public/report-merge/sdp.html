@@ -955,10 +955,39 @@
             }
         }
 
+        // [SandraHub] Kalau daftar template gagal dimuat (sesi habis, server/database belum siap),
+        // tampilkan alasannya di dropdown + tombol coba lagi, jangan berhenti di "Memuat...".
+        function tampilkanGagalTemplate(pesan) {
+            const select = document.getElementById('jenisSuratSelect');
+            select.innerHTML = '<option value="">⚠️ Template gagal dimuat</option>';
+            let info = document.getElementById('templateLoadError');
+            if (!info) {
+                info = document.createElement('div');
+                info.id = 'templateLoadError';
+                info.style.cssText = 'margin-top:8px;padding:10px 12px;border-radius:8px;font-size:13px;line-height:1.5;background:#FEECEC !important;color:#B3121A !important;border:1px solid #F8B4B6;';
+                select.parentNode.appendChild(info);
+            }
+            info.innerHTML = '<b style="color:#B3121A !important;">Template surat tidak bisa dimuat dari sistem.</b><br>' + String(pesan || 'Server tidak merespons.').replace(/</g, '&lt;')
+                + '<br><button type="button" id="btnRetryTemplate" style="margin-top:8px;padding:6px 12px;border-radius:6px;border:1px solid #B3121A !important;background:#FFFFFF !important;color:#B3121A !important;font-weight:600;cursor:pointer;box-shadow:none !important;">↻ Coba lagi</button>';
+            document.getElementById('btnRetryTemplate').onclick = function () {
+                select.innerHTML = '<option value="">Memuat Template dari Sistem...</option>';
+                info.remove();
+                loadTemplatesToUI();
+            };
+        }
+
         async function loadTemplatesToUI() {
             try {
                 const res = await fetch('/api/templates');
-                const data = await res.json();
+                let data;
+                try { data = await res.json(); } catch (e) { throw new Error('Server mengembalikan respons tidak valid (HTTP ' + res.status + ').'); }
+                if (!data.success) {
+                    const pesan = data.error || ('HTTP ' + res.status);
+                    throw new Error(res.status === 401 || res.status === 403 ? pesan + ' Silakan muat ulang SandraHub lalu login lagi.' : pesan);
+                }
+                if (!data.data || !data.data.length) throw new Error('Belum ada template surat di database. Tambahkan lewat menu "Buat Template Baru".');
+                const gagalLama = document.getElementById('templateLoadError');
+                if (gagalLama) gagalLama.remove();
                 if (data.success) {
                     const select = document.getElementById('jenisSuratSelect');
                     const valSblmnya = select.value;
@@ -976,7 +1005,8 @@
                     renderTemplateManager(data.data);
                 }
             } catch (err) {
-                console.error("Gagal menarik data template dari database.");
+                console.error("Gagal menarik data template dari database.", err);
+                tampilkanGagalTemplate(err && err.message);
             }
         }
 
