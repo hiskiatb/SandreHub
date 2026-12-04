@@ -243,7 +243,22 @@ const FORM_DEFS={
     // Default "Active" dipilih krn itu status mayoritas (>95%) DSE existing
     // di database - admin tetap bisa ubah manual lewat menu lain kalau DSE
     // baru itu ternyata belum aktif/masih interview.
-    notNullDefaults:{dse_status:"Active"},
+    // FIX (error "null value in column \"jumlah_desa\" ... violates
+    // not-null constraint", 0 berhasil 35 gagal): jumlah_desa &
+    // jumlah_outlet di mf_dse_database NOT NULL (default DB 0) tapi TIDAK
+    // ada di fields form ini. Utk baris UPDATE ini aman (base = {...ex},
+    // sudah bawa nilai lama) - tapi utk baris BARU (base={}), kolom ini
+    // sama sekali ga ada di payload-nya. Satu batch upsert ini isinya
+    // CAMPURAN baris update (py key jumlah_desa, krn spread dari ex) &
+    // baris baru (ga py key itu) - PostgREST nge-union semua key yg
+    // muncul di SALAH SATU baris lalu ngirim NULL eksplisit (BUKAN
+    // nerapin default kolom) utk baris yg ga py key itu -> not-null
+    // constraint-nya kena, GAGAL SATU BATCH PENUH (bukan cuma baris
+    // barunya). Didaftarkan di notNullDefaults (sama pola dgn dse_status)
+    // biar baris BARU ikut py key ini (diisi 0) - baris UPDATE ga
+    // kesentuh krn notNullDefaults cuma ngisi kalau base[k] masih
+    // undefined/null.
+    notNullDefaults:{dse_status:"Active",jumlah_desa:0,jumlah_outlet:0},
     // Field dipersempit sesuai permintaan user, 9 kolom persis — mapping manual
     // via drag & drop dari header sheet terpilih. "DSE Code IM3" dipakai sbg
     // kunci UPSERT (dse_code); "DSE Code 3ID" & "MDI" disimpan di kolom baru

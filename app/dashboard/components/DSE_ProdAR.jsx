@@ -483,6 +483,15 @@ const pad2 = (n) => String(n).padStart(2, "0");
 // ini jalan. jumpToDay (dipakai nav prev/next & klik tanggal kalender)
 // DIPAKSA ga pernah turun di bawah tanggal ini.
 const DAILY_START_DATE = "2026-11-01";
+// BARU (permintaan user - "untuk dse prod desember khusus untuk sp,
+// tambahkan inputan qty juga jadi jika amountnya diisi maka qty juga
+// mandatory diisi"): Qty (pcs) sempat DIHAPUS total dari input penjualan
+// (lihat histori komentar di startEdit popup Riwayat) krn dulu ga
+// dipakai/membingungkan. Sekarang diminta BALIK LAGI tapi KHUSUS kategori
+// SP & KHUSUS mulai periode Desember 2026 ke depan (bukan retroaktif ke
+// Nov/Okt yg sudah terlanjur jalan tanpa Qty) - dipakai di renderMoneyTab
+// (tampilkan input Qty SP) & handleSaveDse (validasi wajib isi).
+const QTY_SP_MANDATORY_START_DATE = "2026-12-01";
 const shiftDay = (iso, delta) => {
   const d = new Date(iso + "T00:00:00");
   d.setDate(d.getDate() + delta);
@@ -1509,7 +1518,7 @@ const statusMetaOf = (v) => STATUS_OPTIONS.find((s) => s.v === v) || STATUS_OPTI
 // mentah saat sedang diketik) — dipakai utk semua kolom Qty/Rp supaya mudah
 // dibaca tanpa harus menghitung nol manual, baik di tabel desktop maupun
 // kartu mobile. ────────────────────────────────────────────────────────────
-function MoneyInput({ t, value, onChange, align, disabled, accent, big, prefix }) {
+function MoneyInput({ t, value, onChange, align, disabled, accent, big, prefix, liveCommit }) {
   const [editing, setEditing] = useState(false);
   const [raw, setRaw] = useState(""); // raw = digit mentah tanpa separator (dipakai utk hitung/simpan)
   // UPDATE (permintaan user - "pada saat angka dimasukkan langsung ada
@@ -1539,7 +1548,23 @@ function MoneyInput({ t, value, onChange, align, disabled, accent, big, prefix }
         type="text" inputMode="numeric" placeholder="0"
         value={display} readOnly={disabled} disabled={disabled}
         onFocus={() => { if (disabled) return; setEditing(true); setRaw(fRaw(value) ? String(fRaw(value)) : ""); }}
-        onChange={(e) => { if (disabled) return; setRaw(e.target.value.replace(/[^\d]/g, "")); }}
+        onChange={(e) => {
+          if (disabled) return;
+          const nextRaw = e.target.value.replace(/[^\d]/g, "");
+          setRaw(nextRaw);
+          // BARU (bugfix - "error saat mau melengkapi qty-nya"): field
+          // Qty SP (lihat liveCommit di pemanggilnya) harus commit NILAINYA
+          // tiap ketikan, bukan nunggu onBlur - validasi wajib-isi di
+          // handleSaveDse baca `e.qty_sp` dari state PARENT (entries), yg
+          // sebelum ini CUMA di-update pas blur. Kalau admin ngetik lalu
+          // LANGSUNG klik tombol Simpan tanpa klik ke elemen lain dulu
+          // (blur belum sempat kejadian / urutan event race), state parent
+          // masih baca qty_sp lama (0) -> validasi nganggep "belum diisi"
+          // & nolak simpan PADAHAL udah diketik. liveCommit bikin tiap
+          // ketikan langsung ke-propagate ke state, jadi Simpan SELALU
+          // baca angka yg sama persis spt yg kelihatan di layar.
+          if (liveCommit) onChange(nextRaw === "" ? 0 : parseInt(nextRaw, 10) || 0);
+        }}
         onBlur={() => { if (disabled) return; setEditing(false); onChange(raw === "" ? 0 : parseInt(raw, 10) || 0); }}
         style={{
           width: "100%", height: big ? 48 : 34, padding: big ? `0 14px 0 ${prefix ? 38 : 14}px` : "0 10px",
@@ -4609,6 +4634,29 @@ function DseInputRow({ t, isCardView, dse, entry, onEntryChange, onIdentityChang
               ) : (
                 <MoneyInput t={t} disabled={infoReadOnly} value={value} onChange={onChange} accent={color} big prefix="Rp" />
               )}
+              {/* BARU (permintaan user - "untuk dse prod desember khusus
+                  untuk sp, tambahkan inputan qty juga jadi jika amountnya
+                  diisi maka qty juga mandatory diisi"): khusus tab SP,
+                  mode Daily, & tanggal aktif >= Desember 2026 - field Qty
+                  SP (pcs) ditambahkan berdampingan dgn Nilai SP. Wajib
+                  diisi (>0) kalau Nilai SP > 0 - ditandai merah + pesan
+                  singkat selama belum diisi, validasi keras ada di
+                  handleSaveDse (blok Simpan kalau dilanggar). */}
+              {tabKey === "sp" && entryDate >= QTY_SP_MANDATORY_START_DATE && (() => {
+                const qtyMissing = !infoReadOnly && fRaw(value) > 0 && fRaw(e.qty_sp) <= 0;
+                return (
+                  <div style={{ marginTop: 10 }}>
+                    <div style={{ ...labelStyle, color: qtyMissing ? t.red : labelStyle.color }}>
+                      Qty SP (pcs) {qtyMissing && <span style={{ fontWeight: 800 }}>— wajib diisi</span>}
+                    </div>
+                    {loadingDse ? (
+                      <div style={{ width: "100%", height: 34, borderRadius: 7, border: `1px solid ${t.inputBd}`, background: t.sub }} />
+                    ) : (
+                      <MoneyInput t={t} disabled={infoReadOnly} value={e.qty_sp} onChange={(v) => setE({ qty_sp: v })} accent={qtyMissing ? t.red : color} liveCommit />
+                    )}
+                  </div>
+                );
+              })()}
             </div>
           )}
         </>
@@ -5170,7 +5218,29 @@ function DseInputRow({ t, isCardView, dse, entry, onEntryChange, onIdentityChang
       <td style={{ padding: "10px 12px", minWidth: 150, color: joinDate ? t.mid : t.lo, fontWeight: 600, fontStyle: joinDate ? "normal" : "italic" }}>{joinDate ? fmtDayMonth(joinDate) : "Belum diisi"}</td>
       {!isAr ? (
         <>
-          <td onClick={openPopupToTab("sp")} {...cellHoverHandlers} style={{ ...rowClickable, padding: "10px 12px", minWidth: 130, textAlign: "right", borderLeft: `2px solid ${t.line}`, background: t.redBg, fontWeight: 700, transition: "filter 0.1s, box-shadow 0.1s" }}>Rp {fmtID(periodMode === "bulan" && compareRoster && sellinUploadAvailable && sellinUpload ? (sellinAppAsOfSp ?? e.nilai_sp) : e.nilai_sp)}</td>
+          {(() => {
+            // BARU (permintaan user - "icon khusus untuk sp yang sebelumnya
+            // sempat diisi amount-nya namun qty-nya belum diisi"): sejak
+            // Qty SP wajib (lihat QTY_SP_MANDATORY_START_DATE), entry2
+            // SEBELUM fitur ini ada (atau yg kelewat) bisa punya Nilai SP
+            // terisi tapi Qty SP masih 0 - kondisi ini LOLOS tanpa terlihat
+            // di tabel (cuma ketahuan kalau buka popup-nya satu-satu).
+            // Badge AlertTriangle kecil ditambahkan di sel SP (mode Daily
+            // saja - Full Month nilainya agregat byk tanggal jadi ga
+            // relevan dicek per-sel) biar admin langsung lihat DSE/tanggal
+            // mana yg perlu dilengkapi Qty-nya tanpa buka satu-satu.
+            const spQtyMissing = periodMode !== "bulan" && entryDate >= QTY_SP_MANDATORY_START_DATE && fRaw(e.nilai_sp) > 0 && fRaw(e.qty_sp) <= 0;
+            return (
+              <td onClick={openPopupToTab("sp")} {...cellHoverHandlers} style={{ ...rowClickable, padding: "10px 12px", minWidth: 130, textAlign: "right", borderLeft: `2px solid ${t.line}`, background: t.redBg, fontWeight: 700, transition: "filter 0.1s, box-shadow 0.1s" }}>
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 5, justifyContent: "flex-end" }}>
+                  {spQtyMissing && (
+                    <AlertTriangle size={13} color={t.red} strokeWidth={2.4} title="Qty SP belum diisi (wajib dilengkapi)" style={{ flexShrink: 0 }} />
+                  )}
+                  Rp {fmtID(periodMode === "bulan" && compareRoster && sellinUploadAvailable && sellinUpload ? (sellinAppAsOfSp ?? e.nilai_sp) : e.nilai_sp)}
+                </span>
+              </td>
+            );
+          })()}
           {periodMode === "bulan" && compareRoster && (
             sellinUpload ? (
               <td onClick={(e) => e.stopPropagation()} style={{ padding: "10px 12px", minWidth: 130, textAlign: "right", fontWeight: 700, color: t.hi, cursor: "default" }}>Rp {fmtID(sellinUpload.sellin_sp)}</td>
@@ -7549,6 +7619,18 @@ export default function DSE_ProdAR({ theme, profile, onBack, category = "dse", s
       if (!opts.identityOnly) {
         const e = entries[code];
         if (e) {
+          // BARU (permintaan user - "untuk dse prod desember khusus untuk
+          // sp, tambahkan inputan qty juga jadi jika amountnya diisi maka
+          // qty juga mandatory diisi"): blok simpan (baik 1 DSE maupun
+          // Simpan Semua - keduanya lewat handleSaveDse ini) kalau Nilai
+          // SP diisi tapi Qty SP belum, KHUSUS tanggal entri >= Desember
+          // 2026 (lihat QTY_SP_MANDATORY_START_DATE). Dilempar sbg Error
+          // biasa supaya ketangkap try/catch handleSaveDse yg udah ada &
+          // tampil lewat jalur error yg sudah ada (showToast/errMsg
+          // pemanggil), bukan silent-skip.
+          if (entryDate >= QTY_SP_MANDATORY_START_DATE && fRaw(e.nilai_sp) > 0 && fRaw(e.qty_sp) <= 0) {
+            throw new Error(`Qty SP wajib diisi (${code}) karena Nilai SP sudah diisi - berlaku mulai periode Desember 2026.`);
+          }
           const row = {
             tanggal: entryDate, dse_code: code,
             mc: (idEdit?.mc ?? dse?.mc) || null,
@@ -8376,7 +8458,23 @@ export default function DSE_ProdAR({ theme, profile, onBack, category = "dse", s
         setExportingDailyPivot(false);
         return;
       }
-      const totalByCodeDate = {}; // { [dse_code]: { [tanggal]: totalPenjualan } }
+      // BARU (permintaan user - "untuk Export data penjualan DSE,
+      // pisahkan sheet SP, Voucher, dan Saldo"): dulu 1 sheet "Data
+      // Harian" dgn nilai gabungan (SP+FWA+Voucher+Saldo). Sekarang 4
+      // sheet TERPISAH per kategori nilai (SP, FWA, Voucher, Saldo) -
+      // FWA dipisah sendiri juga (bukan digabung ke SP) biar tidak ada
+      // nilai yg "ngumpet" tergabung ke kategori lain. byCodeDate per
+      // kategori disimpan terpisah dari awal (bukan dijumlah jadi 1
+      // angka spt sebelumnya) - fetch-nya TETAP 1x jalan saja (sama
+      // persis pola chunked+batched+paginated yg sudah teruji), cuma
+      // hasilnya di-split ke 4 map sekaligus.
+      const CATS = [
+        { key: "sp", label: "SP", field: "nilai_sp" },
+        { key: "fwa", label: "FWA", field: "nilai_fwa" },
+        { key: "voucher", label: "Voucher", field: "nilai_voucher" },
+        { key: "saldo", label: "Saldo", field: "nilai_saldo" },
+      ];
+      const byCatCodeDate = { sp: {}, fwa: {}, voucher: {}, saldo: {} };
       setExportProgress({ active: true, label: "Mengambil data harian...", current: 0, total: rangeDates.length, rows: 0 });
       const chunksList = [];
       for (let i = 0; i < codes.length; i += CHUNK) chunksList.push(codes.slice(i, i + CHUNK));
@@ -8407,9 +8505,13 @@ export default function DSE_ProdAR({ theme, profile, onBack, category = "dse", s
         batchResults.forEach((rows) => {
           rowsSeen += rows.length;
           rows.forEach((p) => {
-            const total = fRaw(p.nilai_sp) + fRaw(p.nilai_fwa) + fRaw(p.nilai_voucher) + fRaw(p.nilai_saldo);
-            if (!totalByCodeDate[p.dse_code]) totalByCodeDate[p.dse_code] = {};
-            totalByCodeDate[p.dse_code][p.tanggal] = (totalByCodeDate[p.dse_code][p.tanggal] || 0) + total;
+            CATS.forEach((cat) => {
+              const v = fRaw(p[cat.field]);
+              if (!v) return;
+              const map = byCatCodeDate[cat.key];
+              if (!map[p.dse_code]) map[p.dse_code] = {};
+              map[p.dse_code][p.tanggal] = (map[p.dse_code][p.tanggal] || 0) + v;
+            });
           });
         });
         setExportProgress({ active: true, label: "Mengambil data harian...", current: Math.min(bi + BATCH_DATES, rangeDates.length), total: rangeDates.length, rows: rowsSeen });
@@ -8442,19 +8544,24 @@ export default function DSE_ProdAR({ theme, profile, onBack, category = "dse", s
           || (ma.mc || "").localeCompare(mb.mc || "")
           || a.localeCompare(b);
       });
-      const body = sortedCodes.map((code, i) => {
-        const m = metaByCode[code] || {};
-        const byDate = totalByCodeDate[code] || {};
-        const dayValues = rangeDates.map((dt) => byDate[dt] || 0);
-        const totalPeriode = dayValues.reduce((s, v) => s + v, 0);
-        return [i + 1, code, m.dse_code_3id || "", m.mdi || "", m.region || "", m.branch || "", m.mc || "", m.ds_name || "", ...dayValues, totalPeriode];
-      });
       const moneyCols = Array.from({ length: dayHeaders.length + 1 }, (_, i) => 8 + i); // kolom tanggal pertama + Total Periode
-      const ws = buildXlsxSheet(head, body, moneyCols);
       const wb = XLSX.utils.book_new();
-      XLSX.utils.book_append_sheet(wb, ws, "Data Harian");
+      let grandRows = 0;
+      CATS.forEach((cat) => {
+        const totalByCodeDate = byCatCodeDate[cat.key];
+        const body = sortedCodes.map((code, i) => {
+          const m = metaByCode[code] || {};
+          const byDate = totalByCodeDate[code] || {};
+          const dayValues = rangeDates.map((dt) => byDate[dt] || 0);
+          const totalPeriode = dayValues.reduce((s, v) => s + v, 0);
+          return [i + 1, code, m.dse_code_3id || "", m.mdi || "", m.region || "", m.branch || "", m.mc || "", m.ds_name || "", ...dayValues, totalPeriode];
+        });
+        grandRows = body.length;
+        const ws = buildXlsxSheet(head, body, moneyCols);
+        XLSX.utils.book_append_sheet(wb, ws, cat.label);
+      });
       XLSX.writeFile(wb, `DataHarian_DSE_${exportDailyFrom}_sd_${exportDailyTo}.xlsx`);
-      showToast(`Export selesai — ${body.length} DSE, ${dayHeaders.length} kolom tanggal.`, "ok");
+      showToast(`Export selesai — 4 sheet (SP/FWA/Voucher/Saldo), ${grandRows} DSE, ${dayHeaders.length} kolom tanggal.`, "ok");
     } catch (e) {
       setExportProgress({ active: false, label: "", current: 0, total: 0 });
       showToast(e.message || "Gagal export data harian (pivot).", "error");

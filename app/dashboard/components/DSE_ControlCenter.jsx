@@ -199,9 +199,17 @@ export default function DSE_ControlCenter({ theme, profile }) {
     let cancelled = false;
     (async () => {
       setEverFilledLoading(true);
-      const rows = await fetchAllRows((afterId, limit) => supabase.from("mf_dse_prod_ar").select("id, mc").gt("id", afterId).order("id", { ascending: true }).limit(limit));
+      // FIX (error "canceling statement due to statement timeout"): dulu
+      // fetchAllRows scan SELURUH mf_dse_prod_ar (28rb+ baris, puluhan
+      // request paginated) cuma utk ambil `mc` unik - DIBARENGI 3 query
+      // berat lain yg jalan bersamaan (lihat effect roster/prodRows/
+      // infoRows di bawah) bikin DB overload & timeout. Diganti 1 RPC
+      // DISTINCT server-side (mf_dse_prod_ar_distinct_mc, lihat migration
+      // add_distinct_mc_rpc_for_control_center) - 1 round-trip saja.
+      const { data, error } = await supabase.rpc("mf_dse_prod_ar_distinct_mc");
       if (cancelled) return;
-      setEverFilledMc(new Set(rows.map((r) => (r.mc || "").toLowerCase()).filter(Boolean)));
+      if (error) { console.error("[DSE_ControlCenter] everFilledMc rpc error:", error.message); setEverFilledLoading(false); return; }
+      setEverFilledMc(new Set((data || []).map((r) => (r.mc || "").toLowerCase()).filter(Boolean)));
       setEverFilledLoading(false);
     })();
     return () => { cancelled = true; };
@@ -237,11 +245,13 @@ export default function DSE_ControlCenter({ theme, profile }) {
     const { start, end } = monthDateRange(Number(yStr), Number(mStr));
     setMonthFilledLoadingKey(neverFilledScope);
     (async () => {
-      const rows = await fetchAllRows((afterId, limit) =>
-        supabase.from("mf_dse_prod_ar").select("id, mc").gt("id", afterId).gte("tanggal", start).lte("tanggal", end).order("id", { ascending: true }).limit(limit));
+      // FIX sama spt everFilledMc di atas - RPC DISTINCT di-scope tanggal
+      // (p_start/p_end) drpd fetchAllRows paginated penuh per bulan.
+      const { data, error } = await supabase.rpc("mf_dse_prod_ar_distinct_mc", { p_start: start, p_end: end });
       monthFilledInFlightRef.current.delete(neverFilledScope);
       if (cancelled) return;
-      const set = new Set(rows.map((r) => (r.mc || "").toLowerCase()).filter(Boolean));
+      if (error) { console.error("[DSE_ControlCenter] monthFilled rpc error:", error.message); setMonthFilledLoadingKey(null); return; }
+      const set = new Set((data || []).map((r) => (r.mc || "").toLowerCase()).filter(Boolean));
       setMonthFilledCache((prev) => ({ ...prev, [neverFilledScope]: set }));
       setMonthFilledLoadingKey(null);
     })();
