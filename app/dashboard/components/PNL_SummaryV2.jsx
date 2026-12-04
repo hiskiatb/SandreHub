@@ -18,8 +18,8 @@
 // Depo tidak nyimpen branch langsung - branch sebuah Depo/mc dipetakan
 // lewat mf_dse_database (mdi/branch/mc), konsisten dgn cara Form
 // Pengeluaran V2 & Kelola Depo nentuin Area.
-import { useEffect, useMemo, useState } from "react";
-import { LayoutGrid, ArrowUpRight, ArrowDownLeft, Info } from "lucide-react";
+import { useEffect, useMemo, useState, Fragment } from "react";
+import { LayoutGrid, ArrowUpRight, ArrowDownLeft, Info, ChevronDown, ChevronRight } from "lucide-react";
 import supabase from "../../../lib/supabase";
 import { MARGIN_ROWS, DATA_PROVIDED_ROWS, summarizePendapatan } from "./PNL_FormPendapatanV2";
 import { PENGELUARAN_CATALOG, summarizePengeluaran } from "./PNL_FormPengeluaranV2";
@@ -37,12 +37,19 @@ const MetCard = ({ label, value, sub, color, t }) => (
 );
 
 // 1 baris tabel P&L. kind: "data" (rincian) | "sub" (subtotal) | "total".
-const TR = ({ label, amount, base, kind = "data", indent = 0, t }) => {
+const TR = ({ label, amount, base, kind = "data", indent = 0, t, onToggle, expanded, muted }) => {
   const isTotal = kind === "total", isSub = kind === "sub";
   return (
     <tr className={isTotal ? undefined : "v2row"} style={{ borderBottom: `1px solid ${t.lineH}`, background: isTotal ? t.sub : "transparent" }}>
-      <td style={{ padding: "10px 10px", paddingLeft: 10 + indent * 18, fontSize: 13, fontWeight: isTotal ? 800 : isSub ? 700 : 500, color: isTotal || isSub ? t.hi : t.mid }}>{label}</td>
-      <td style={{ padding: "10px 10px", textAlign: "right", fontSize: 13, fontWeight: isTotal ? 800 : isSub ? 700 : 600, color: amount < 0 ? t.red : (isTotal || isSub ? t.hi : t.mid), fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>{fmtIDR(amount)}</td>
+      <td style={{ padding: "10px 10px", paddingLeft: 10 + indent * 18, fontSize: muted ? 12 : 13, fontWeight: isTotal ? 800 : isSub ? 700 : 500, color: muted ? t.lo : (isTotal || isSub ? t.hi : t.mid) }}>
+        {onToggle ? (
+          <button onClick={onToggle} style={{ display: "inline-flex", alignItems: "center", gap: 5, background: "none", border: "none", padding: 0, cursor: "pointer", color: "inherit", font: "inherit" }}>
+            {expanded ? <ChevronDown size={12} style={{ color: t.lo, flexShrink: 0 }} /> : <ChevronRight size={12} style={{ color: t.lo, flexShrink: 0 }} />}
+            {label}
+          </button>
+        ) : label}
+      </td>
+      <td style={{ padding: "10px 10px", textAlign: "right", fontSize: muted ? 12 : 13, fontWeight: isTotal ? 800 : isSub ? 700 : 600, color: amount < 0 ? t.red : muted ? t.lo : (isTotal || isSub ? t.hi : t.mid), fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>{fmtIDR(amount)}</td>
       <td style={{ padding: "10px 10px", textAlign: "right", fontSize: 12, color: t.lo, fontVariantNumeric: "tabular-nums", width: 80 }}>{base ? fmtPct((amount / base) * 100) : "—"}</td>
     </tr>
   );
@@ -144,8 +151,15 @@ export default function PNL_SummaryV2({ theme, activeContext, partnerScope }) {
   //  - pnl_pengeluaran_mc_v2 langsung per mc (Marketing Cost+CoM)
   //  - pnl_v2_depo/pnl_v2_depo_mc utk cari Depo yg mc-nya masuk scope,
   //    lalu pnl_pengeluaran_depo_v2 per depo_id (OPEX+SDM)
-  const [expLoaded, setExpLoaded] = useState({ key: null, data: {} });
+  const [expLoaded, setExpLoaded] = useState({ key: null, data: {}, byDepo: {}, byMc: {} });
   const expPeng = useMemo(() => (expLoaded.key === aggKey ? expLoaded.data : {}), [expLoaded, aggKey]);
+  // BARU (permintaan user - "saya ingin disini ada depo dibawahnya juga...
+  // jadi rinciannya jelas"): rincian per Depo (utk item OPEX/SDM) dan per
+  // District/mc (utk item Marketing Cost/CoM) dari baris mentah sebelum
+  // digabung jadi 1 angka oleh mergeExpRows - dipakai expand per baris item
+  // di tabel Pengeluaran di bawah.
+  const expByDepo = useMemo(() => (expLoaded.key === aggKey ? expLoaded.byDepo : {}), [expLoaded, aggKey]);
+  const expByMc = useMemo(() => (expLoaded.key === aggKey ? expLoaded.byMc : {}), [expLoaded, aggKey]);
 
   useEffect(() => {
     let cancelled = false;
@@ -164,10 +178,20 @@ export default function PNL_SummaryV2({ theme, activeContext, partnerScope }) {
       const month = toMonthInt(activeContext?.month), year = toYearInt(activeContext?.year);
       const partnerNames = activeContext?.mpxName ? [activeContext.mpxName] : (partnerScope || []);
 
-      let depoQuery = supabase.from("pnl_v2_depo").select("id, partner_name").eq("active", true);
+      let depoQuery = supabase.from("pnl_v2_depo").select("id, depo_name, partner_name").eq("active", true);
       if (partnerNames.length > 0) depoQuery = depoQuery.in("partner_name", partnerNames);
+      // FIX (keamanan agregasi - "pastikan sudah benar menjumlahkan dari
+      // branch terpilih"): sebelumnya query ini cuma filter by mc & bulan/
+      // tahun TANPA partner_name, padahal kolomnya ada - aman selama kode
+      // mc tidak pernah dobel antar partner, tapi tetap rawan kalau nanti
+      // ada District dgn nama sama dibuat di partner lain. Tambah filter
+      // partner_name eksplisit spy agregasi selalu benar2 terkunci ke
+      // scope Partner (+ Area, lewat mcList yg sudah di-filter branch di
+      // atas) yg sedang dilihat, bukan cuma mengandalkan keunikan mc.
+      let mcExpQuery = supabase.from("pnl_pengeluaran_mc_v2").select("mc, pengeluaran_data").in("mc", mcList).eq("month", month).eq("year", year);
+      if (partnerNames.length > 0) mcExpQuery = mcExpQuery.in("partner_name", partnerNames);
       const [mcExpRes, depoRes] = await Promise.all([
-        supabase.from("pnl_pengeluaran_mc_v2").select("pengeluaran_data").in("mc", mcList).eq("month", month).eq("year", year),
+        mcExpQuery,
         depoQuery,
       ]);
       if (cancelled) return;
@@ -183,14 +207,37 @@ export default function PNL_SummaryV2({ theme, activeContext, partnerScope }) {
         const mcSet = new Set(mcList);
         const matchedDepoIds = [...new Set((depoMcRows || []).filter((r) => mcSet.has(r.mc)).map((r) => r.depo_id))];
         if (matchedDepoIds.length > 0) {
-          const { data: dExp, error: dExpErr } = await supabase.from("pnl_pengeluaran_depo_v2").select("pengeluaran_data").in("depo_id", matchedDepoIds).eq("month", month).eq("year", year);
+          const { data: dExp, error: dExpErr } = await supabase.from("pnl_pengeluaran_depo_v2").select("depo_id, pengeluaran_data").in("depo_id", matchedDepoIds).eq("month", month).eq("year", year);
           if (cancelled) return;
           if (dExpErr) console.error("[PNL_SummaryV2] gagal load pengeluaran_depo_v2:", dExpErr.message);
           depoExpRows = dExp || [];
         }
       }
       if (cancelled) return;
-      setExpLoaded({ key: aggKey, data: mergeExpRows([...(mcExpRes.data || []), ...depoExpRows]) });
+      const depoNameById = Object.fromEntries((depoRes.data || []).map((dp) => [dp.id, dp.depo_name]));
+      const byDepo = {};
+      depoExpRows.forEach((r) => {
+        const label = depoNameById[r.depo_id] || "(Depo tidak dikenal)";
+        const vals = r.pengeluaran_data || {};
+        Object.keys(vals).forEach((id) => {
+          const amt = numOrZero(vals[id]?.total);
+          if (!amt) return;
+          (byDepo[id] ||= {});
+          byDepo[id][label] = (byDepo[id][label] || 0) + amt;
+        });
+      });
+      const byMc = {};
+      (mcExpRes.data || []).forEach((r) => {
+        const label = r.mc || "(District tidak dikenal)";
+        const vals = r.pengeluaran_data || {};
+        Object.keys(vals).forEach((id) => {
+          const amt = numOrZero(vals[id]?.total);
+          if (!amt) return;
+          (byMc[id] ||= {});
+          byMc[id][label] = (byMc[id][label] || 0) + amt;
+        });
+      });
+      setExpLoaded({ key: aggKey, data: mergeExpRows([...(mcExpRes.data || []), ...depoExpRows]), byDepo, byMc });
     })();
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -202,6 +249,28 @@ export default function PNL_SummaryV2({ theme, activeContext, partnerScope }) {
   const base = inc.grandTotal;
   const peng = expPeng;
   const itemTotal = (id) => numOrZero(peng[id]?.total);
+  const [expandedIds, setExpandedIds] = useState(() => new Set());
+  const toggleExpand = (id) => setExpandedIds((prev) => { const n = new Set(prev); if (n.has(id)) n.delete(id); else n.add(id); return n; });
+  // BARU (permintaan user - "saya ingin disini ada depo dibawahnya juga...
+  // jadi rinciannya jelas jika ingin ditampilkan semuanya"): item OPEX/SDM
+  // dirinci per Depo (sumbernya pnl_pengeluaran_depo_v2), item Marketing
+  // Cost/Cost of Money dirinci per District (sumbernya pnl_pengeluaran_
+  // mc_v2) - expand per baris, cuma muncul tombolnya kalau memang ada >1
+  // sumber yg nyumbang (1 sumber saja percuma di-expand, angkanya sama).
+  const renderItemRow = (it, indent, source) => {
+    const map = (source === "depo" ? expByDepo : expByMc)[it.id];
+    const entries = map ? Object.entries(map).sort((a, b) => a[0].localeCompare(b[0])) : [];
+    const expanded = expandedIds.has(it.id);
+    return (
+      <Fragment key={it.id}>
+        <TR label={it.item} amount={itemTotal(it.id)} base={base} indent={indent} t={t}
+          onToggle={entries.length > 1 ? () => toggleExpand(it.id) : undefined} expanded={expanded} />
+        {expanded && entries.map(([label, amt]) => (
+          <TR key={`${it.id}__${label}`} label={`${source === "depo" ? "Depo" : "District"}: ${label}`} amount={amt} base={base} indent={indent + 1} t={t} muted />
+        ))}
+      </Fragment>
+    );
+  };
   const stepItems = (step, group) => PENGELUARAN_CATALOG.filter((it) => it.step === step && !it.qtyOnly && (!group || it.salesGroup === group));
 
   // Label header utk mode akumulasi "ALL" - ga ubah FormHeader bareng
@@ -253,9 +322,26 @@ export default function PNL_SummaryV2({ theme, activeContext, partnerScope }) {
                   <TR label="Total Margin Penjualan" amount={inc.totalMargin} base={base} kind="sub" t={t} />
                   <TR label="IM3" amount={inc.totalIm3} base={base} indent={1} t={t} />
                   <TR label="3ID" amount={inc.total3id} base={base} indent={1} t={t} />
-                  {MARGIN_ROWS.map((r) => (
-                    <TR key={r.id} label={r.label.replace("Total Margin Penjualan ", "") + " (IM3 + 3ID)"} amount={numOrZero(row?.[`margin_${r.id}`]) + numOrZero(row?.[`margin_${r.id}_3id`])} base={base} indent={2} t={t} />
-                  ))}
+                  {/* FIX (permintaan user - "mengapa im3 dan 3id nya
+                      summary ya seharusnya dipisah saja buat dengan
+                      sangat rapi"): sebelumnya IM3+3ID tiap komponen
+                      (SP 0, SP ORI, Voucher 0, dst) digabung jadi 1
+                      angka "(IM3 + 3ID)" - sekarang dipecah rapi jadi
+                      1 baris subtotal komponen + 2 baris rincian IM3 &
+                      3ID di bawahnya, konsisten dgn pola "Total Margin
+                      Penjualan -> IM3 / 3ID" yg sudah ada di atasnya. */}
+                  {MARGIN_ROWS.map((r) => {
+                    const im3 = numOrZero(row?.[`margin_${r.id}`]);
+                    const id3 = numOrZero(row?.[`margin_${r.id}_3id`]);
+                    const label = r.label.replace("Total Margin Penjualan ", "");
+                    return (
+                      <Fragment key={r.id}>
+                        <TR label={label} amount={im3 + id3} base={base} kind="sub" indent={1} t={t} />
+                        <TR label="IM3" amount={im3} base={base} indent={2} t={t} />
+                        <TR label="3ID" amount={id3} base={base} indent={2} t={t} />
+                      </Fragment>
+                    );
+                  })}
                   <TR label="Di Luar Template" amount={inc.luarTemplate} base={base} kind="sub" t={t} />
                   <TR label="Total Data Provided" amount={inc.totalDataProvided} base={base} kind="sub" t={t} />
                   {DATA_PROVIDED_ROWS.filter((r) => !r.isScore).map((r) => (
@@ -279,16 +365,16 @@ export default function PNL_SummaryV2({ theme, activeContext, partnerScope }) {
                 <THead t={t} />
                 <tbody>
                   <TR label="Total OPEX" amount={exp.totalOpex} base={base} kind="sub" t={t} />
-                  {stepItems("OPEX").map((it) => <TR key={it.id} label={it.item} amount={itemTotal(it.id)} base={base} indent={1} t={t} />)}
+                  {stepItems("OPEX").map((it) => renderItemRow(it, 1, "depo"))}
                   <TR label="Total SDM" amount={exp.totalSdm} base={base} kind="sub" t={t} />
                   <TR label="HR Cost Sales" amount={exp.totalSdmSales} base={base} kind="sub" indent={1} t={t} />
-                  {stepItems("SDM", "sales").map((it) => <TR key={it.id} label={it.item} amount={itemTotal(it.id)} base={base} indent={2} t={t} />)}
+                  {stepItems("SDM", "sales").map((it) => renderItemRow(it, 2, "depo"))}
                   <TR label="HR Cost Non Sales" amount={exp.totalSdmNonSales} base={base} kind="sub" indent={1} t={t} />
-                  {stepItems("SDM", "non_sales").map((it) => <TR key={it.id} label={it.item} amount={itemTotal(it.id)} base={base} indent={2} t={t} />)}
+                  {stepItems("SDM", "non_sales").map((it) => renderItemRow(it, 2, "depo"))}
                   <TR label="Total Marketing Cost" amount={exp.totalMarketing} base={base} kind="sub" t={t} />
-                  {stepItems("MARKETING COST").map((it) => <TR key={it.id} label={it.item} amount={itemTotal(it.id)} base={base} indent={1} t={t} />)}
+                  {stepItems("MARKETING COST").map((it) => renderItemRow(it, 1, "mc"))}
                   <TR label="Total Cost of Money" amount={exp.totalCostOfMoney} base={base} kind="sub" t={t} />
-                  {stepItems("COST OF MONEY").map((it) => <TR key={it.id} label={it.item} amount={itemTotal(it.id)} base={base} indent={1} t={t} />)}
+                  {stepItems("COST OF MONEY").map((it) => renderItemRow(it, 1, "mc"))}
                   <TR label="Total Pengeluaran" amount={exp.grandTotal} base={base} kind="total" t={t} />
                 </tbody>
               </table>

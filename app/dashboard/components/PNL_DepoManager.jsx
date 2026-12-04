@@ -95,7 +95,7 @@ export default function PNL_DepoManager({ t, d, partnerName, depos, depoMcRows, 
   // kosong siap pakai - user ga perlu klik apa pun dulu utk mulai. ──
   const [draftDepos, setDraftDepos] = useState(() => {
     const base = buildDeposFromProps();
-    return base.length === 0 ? [makeBlankDraft()] : base;
+    return base.length === 0 ? [makeBlankDraft(contextBranch || undefined)] : base;
   });
   const [draftAssign, setDraftAssign] = useState(buildAssignFromProps);
   const [pendingDeleteIds, setPendingDeleteIds] = useState(() => new Set());
@@ -104,6 +104,27 @@ export default function PNL_DepoManager({ t, d, partnerName, depos, depoMcRows, 
   // dan titik kembali saat Batalkan. Diperbarui lagi setelah Simpan sukses.
   const [originalAssign, setOriginalAssign] = useState(buildAssignFromProps);
   const [originalNames, setOriginalNames] = useState(() => Object.fromEntries((depos || []).map((dp) => [dp.id, dp.depo_name])));
+
+  // KEAMANAN HAPUS DEPO: cek lebih dulu Depo mana saja yg SUDAH punya
+  // data OPEX/SDM tersimpan (di bulan manapun, krn tabelnya global per
+  // Depo bukan per-bulan) - supaya tombol Hapus bisa langsung dimatikan
+  // dgn penjelasan di sini, bukan baru ketahuan gagal pas "Simpan Semua
+  // Perubahan" diklik (sebelumnya DITOLAK keras oleh foreign key di DB,
+  // skrg dicegah lebih awal di UI juga - constraint DB tetap jadi jaring
+  // pengaman terakhir kalau ada jalur lain yg kelewat).
+  const [depoIdsWithData, setDepoIdsWithData] = useState(() => new Set());
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      const { data, error } = await supabase
+        .from("pnl_pengeluaran_depo_v2")
+        .select("depo_id")
+        .eq("partner_name", partnerName);
+      if (cancelled || error || !data) return;
+      setDepoIdsWithData(new Set(data.map((r) => r.depo_id).filter(Boolean)));
+    })();
+    return () => { cancelled = true; };
+  }, [partnerName]);
 
   const mcByDepo = useMemo(() => {
     const m = {};
@@ -144,11 +165,20 @@ export default function PNL_DepoManager({ t, d, partnerName, depos, depoMcRows, 
 
   const depoLockedBranch = useMemo(() => {
     const m = {};
-    Object.entries(mcByDepo).forEach(([depoId, mcs]) => {
-      m[depoId] = mcs.length > 0 ? (mcList?.find((x) => x.mc === mcs[0])?.branch || "") : null;
+    draftDepos.forEach((dp) => {
+      const mcs = mcByDepo[dp.id] || [];
+      // Depo yg SUDAH ada District-nya: kunci ikut District pertamanya
+      // (spt sebelumnya). Depo yg MASIH KOSONG tapi dibuat saat Area
+      // tertentu lagi aktif difilter (presetBranch): tetap dianggap
+      // terkunci ke Area itu dari awal - FIX (permintaan user - "saat
+      // kita ganti areanya dia tidak bisa memasukkan mc dari area a ke
+      // depo yang di add di area b") - sebelumnya Depo kosong = TIDAK
+      // terkunci sama sekali, jadi District dari Area manapun bisa
+      // nyasar masuk duluan & menentukan kuncinya secara tidak sengaja.
+      m[dp.id] = mcs.length > 0 ? (mcList?.find((x) => x.mc === mcs[0])?.branch || "") : (dp.presetBranch || null);
     });
     return m;
-  }, [mcByDepo, mcList]);
+  }, [draftDepos, mcByDepo, mcList]);
 
   const unassigned = useMemo(
     () => (mcList || []).filter((m) => !assignedMcSet.has(m.mc) && (!areaFilter || m.branch === areaFilter)),
@@ -191,7 +221,7 @@ export default function PNL_DepoManager({ t, d, partnerName, depos, depoMcRows, 
   // BARU: tombol "+ Tambah Depo" cuma menambah 1 kartu kosong lagi -
   // bukan Depo yg sedang dilihat ("depo ini"), tapi Depo TAMBAHAN.
   const addBlankDepoDraft = () => {
-    const blank = makeBlankDraft();
+    const blank = makeBlankDraft(areaFilter || undefined);
     setDraftDepos((prev) => [...prev, blank]);
     setFreshDepoId(blank.id);
   };
@@ -212,6 +242,10 @@ export default function PNL_DepoManager({ t, d, partnerName, depos, depoMcRows, 
   const deleteDepoDraft = (id, name) => {
     const dpRef = draftDepos.find((dp) => dp.id === id);
     const isNew = dpRef?.isNew;
+    if (!isNew && depoIdsWithData.has(id)) {
+      setErr(`Depo "${name}" tidak bisa dihapus karena sudah punya data OPEX/SDM tersimpan (di bulan manapun) - ini sengaja dicegah demi keamanan data lama. Kalau mau, pindahkan saja District-nya ke Depo lain, atau cukup ganti namanya.`);
+      return;
+    }
     // Kartu baru yg masih kosong total boleh dihapus tanpa konfirmasi -
     // belum ada apa pun yg bakal hilang.
     const needsConfirm = !isNew || isMeaningfulNew(dpRef);
@@ -282,7 +316,7 @@ export default function PNL_DepoManager({ t, d, partnerName, depos, depoMcRows, 
   const resetDraft = () => {
     if (dirty && !window.confirm("Batalkan semua perubahan yang belum disimpan dan kembalikan ke kondisi terakhir tersimpan?")) return;
     const base = Object.entries(originalNames).map(([id, depo_name]) => ({ id, depo_name, isNew: false }));
-    setDraftDepos(base.length === 0 ? [makeBlankDraft()] : base);
+    setDraftDepos(base.length === 0 ? [makeBlankDraft(areaFilter || undefined)] : base);
     setDraftAssign({ ...originalAssign });
     setPendingDeleteIds(new Set());
     setRenameId(null);
@@ -371,7 +405,7 @@ export default function PNL_DepoManager({ t, d, partnerName, depos, depoMcRows, 
       const newDraftDepos = draftDepos
         .filter((dp) => !dp.isNew || newDeposToCreate.includes(dp))
         .map((dp) => ({ id: idMap[dp.id] || dp.id, depo_name: dp.depo_name.trim(), isNew: false }));
-      setDraftDepos(newDraftDepos.length > 0 ? newDraftDepos : [makeBlankDraft()]);
+      setDraftDepos(newDraftDepos.length > 0 ? newDraftDepos : [makeBlankDraft(areaFilter || undefined)]);
       setDraftAssign(finalAssign);
       setOriginalAssign(finalAssign);
       setOriginalNames(Object.fromEntries(newDraftDepos.map((dp) => [dp.id, dp.depo_name])));
@@ -550,16 +584,31 @@ export default function PNL_DepoManager({ t, d, partnerName, depos, depoMcRows, 
                       // ga ada mode "tampil vs edit" terpisah spt Depo
                       // yg sudah tersimpan - belum ada apa pun yg perlu
                       // "dikonfirmasi" selama belum Simpan.
-                      <>
-                        <Building2 size={14} color={t.amber} style={{ flexShrink: 0 }} />
-                        <input
-                          value={dp.depo_name}
-                          onChange={(e) => updateDraftDepoName(dp.id, e.target.value)}
-                          placeholder="Nama Depo baru..."
-                          style={{ flex: 1, padding: "7px 10px", borderRadius: 8, border: `1.5px solid ${t.inputBd}`, background: t.inputBg, color: t.hi, fontSize: 14, fontWeight: 800, fontFamily: "inherit", textTransform: "uppercase" }}
-                        />
-                        <button onClick={() => deleteDepoDraft(dp.id, dp.depo_name)} title="Buang kartu Depo ini" style={{ width: 30, height: 30, background: t.redBg, border: `1px solid ${t.redBd}`, borderRadius: 9, cursor: "pointer", color: t.red, display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}><Trash2 size={13} /></button>
-                      </>
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                          <Building2 size={14} color={t.amber} style={{ flexShrink: 0 }} />
+                          <input
+                            value={dp.depo_name}
+                            onChange={(e) => updateDraftDepoName(dp.id, e.target.value)}
+                            placeholder="Nama Depo baru..."
+                            style={{ flex: 1, padding: "7px 10px", borderRadius: 8, border: `1.5px solid ${t.inputBd}`, background: t.inputBg, color: t.hi, fontSize: 14, fontWeight: 800, fontFamily: "inherit", textTransform: "uppercase" }}
+                          />
+                          <button onClick={() => deleteDepoDraft(dp.id, dp.depo_name)} title="Buang kartu Depo ini" style={{ width: 30, height: 30, background: t.redBg, border: `1px solid ${t.redBd}`, borderRadius: 9, cursor: "pointer", color: t.red, display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}><Trash2 size={13} /></button>
+                        </div>
+                        {/* BARU (permintaan user - "seharusnya ada nama
+                            area nya jadi kita menambahkan depo untuk area
+                            terpilih"): Depo baru yg dibuat saat Area
+                            tertentu lagi difilter langsung menampilkan
+                            Area tujuannya di sini, sejak kartu kosong -
+                            bukan baru kelihatan setelah District pertama
+                            di-drop (lihat depoLockedBranch + presetBranch
+                            di atas). */}
+                        {dp.presetBranch && (
+                          <div style={{ marginTop: 7, display: "inline-flex", alignItems: "center", gap: 5, fontSize: 10.5, fontWeight: 700, color: t.blue, background: t.blueBg, border: `1px solid ${t.blueBd}`, borderRadius: 999, padding: "3px 9px" }}>
+                            Untuk Area: {dp.presetBranch}
+                          </div>
+                        )}
+                      </div>
                     ) : renameId === dp.id ? (
                       <>
                         <input
@@ -595,7 +644,11 @@ export default function PNL_DepoManager({ t, d, partnerName, depos, depoMcRows, 
                         {editable && !willDelete && (
                           <div style={{ display: "flex", alignItems: "center", gap: 4, flexShrink: 0, alignSelf: "flex-start" }}>
                             <button onClick={() => { setRenameId(dp.id); setRenameVal(dp.depo_name); }} title="Ubah nama" style={{ width: 30, height: 30, background: t.sub, border: `1px solid ${t.line}`, borderRadius: 9, cursor: "pointer", color: t.mid, display: "flex", alignItems: "center", justifyContent: "center" }}><Pencil size={13} /></button>
-                            <button onClick={() => deleteDepoDraft(dp.id, dp.depo_name)} title="Hapus Depo" style={{ width: 30, height: 30, background: t.redBg, border: `1px solid ${t.redBd}`, borderRadius: 9, cursor: "pointer", color: t.red, display: "flex", alignItems: "center", justifyContent: "center" }}><Trash2 size={13} /></button>
+                            {depoIdsWithData.has(dp.id) ? (
+                              <button disabled title="Tidak bisa dihapus - Depo ini sudah punya data OPEX/SDM tersimpan (di bulan manapun). Pindahkan District-nya ke Depo lain kalau perlu." style={{ width: 30, height: 30, background: t.sub, border: `1px solid ${t.line}`, borderRadius: 9, cursor: "not-allowed", color: t.lo, display: "flex", alignItems: "center", justifyContent: "center", opacity: 0.5 }}><Trash2 size={13} /></button>
+                            ) : (
+                              <button onClick={() => deleteDepoDraft(dp.id, dp.depo_name)} title="Hapus Depo" style={{ width: 30, height: 30, background: t.redBg, border: `1px solid ${t.redBd}`, borderRadius: 9, cursor: "pointer", color: t.red, display: "flex", alignItems: "center", justifyContent: "center" }}><Trash2 size={13} /></button>
+                            )}
                           </div>
                         )}
                       </>

@@ -28,7 +28,7 @@ import {
   SubtotalBanner, SumRow, FooterBar, LoadingBlock, toMonthInt, toYearInt, numOrZero, fmtIDR,
 } from "./PNL_V2Shared";
 import PNL_DepoManager from "./PNL_DepoManager";
-import { hasRole } from "./DSE_ProdAR";
+import { hasRole, hasAnyRole } from "./DSE_ProdAR";
 
 // Katalog item persis dari spreadsheet acuan user.
 export const PENGELUARAN_CATALOG = [
@@ -167,6 +167,34 @@ function SdmLevelMenuButton({ currentLevel, onPick, t }) {
 // utk Marketing Cost), nama entitas jadi HEADER KOLOM. Entitasnya
 // sedikit (Depo dlm 1 Area, District dlm 1 Depo) jadi aman tanpa perlu
 // wrap jadi kartu spt di SDM.
+function EntityHeaderCell({ en, t }) {
+  const [show, setShow] = useState(false);
+  const [pos, setPos] = useState(null);
+  const ref = useRef(null);
+  const mcs = en.mcs || [];
+  const open = () => {
+    const r = ref.current?.getBoundingClientRect();
+    if (r) setPos({ left: r.left + r.width / 2, top: r.bottom + 7 });
+    setShow(true);
+  };
+  const close = () => setShow(false);
+  return (
+    <th ref={ref} onMouseEnter={mcs.length > 0 ? open : undefined} onMouseLeave={close}
+      style={{ padding: "7px 10px", textAlign: "right", fontSize: 11, fontWeight: 800, color: t.hi, borderLeft: `2px solid ${t.line}`, whiteSpace: "nowrap", cursor: mcs.length > 0 ? "help" : undefined }}>
+      {en.label}
+      {show && mcs.length > 0 && typeof document !== "undefined" && createPortal(
+        <div style={{ position: "fixed", left: pos.left, top: pos.top, transform: "translateX(-50%)", zIndex: 9999, background: t.card, border: `1px solid ${t.line}`, borderRadius: 10, boxShadow: "0 8px 24px rgba(0,0,0,0.18)", padding: "10px 14px", minWidth: 180, maxWidth: 280, textAlign: "left", pointerEvents: "none" }}>
+          <div style={{ fontSize: 10, fontWeight: 800, letterSpacing: "0.06em", textTransform: "uppercase", color: t.mid, marginBottom: 7, borderBottom: `1px solid ${t.line}`, paddingBottom: 6 }}>District di {en.label}</div>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 5 }}>
+            {mcs.map((m) => <span key={m} style={{ fontSize: 11, fontWeight: 700, color: t.hi, background: t.sub, borderRadius: 999, padding: "3px 9px" }}>{m}</span>)}
+          </div>
+        </div>,
+        document.body
+      )}
+    </th>
+  );
+}
+
 function EntityColumnTable({ items, entities, valuesByEntity, onChange, readOnly, showKategori, emptyLabel, t }) {
   if (entities.length === 0) {
     return <div style={{ fontSize: 12.5, color: t.lo, padding: "10px 2px" }}>{emptyLabel || "Belum ada entitas."}</div>;
@@ -177,9 +205,7 @@ function EntityColumnTable({ items, entities, valuesByEntity, onChange, readOnly
         <thead>
           <tr style={{ borderBottom: `1px solid ${t.line}` }}>
             <TH t={t}>Sub-Kategori</TH>
-            {entities.map((en) => (
-              <th key={en.key} style={{ padding: "7px 10px", textAlign: "right", fontSize: 11, fontWeight: 800, color: t.hi, borderLeft: `2px solid ${t.line}`, whiteSpace: "nowrap" }}>{en.label}</th>
-            ))}
+            {entities.map((en) => <EntityHeaderCell key={en.key} en={en} t={t} />)}
           </tr>
         </thead>
         <tbody>
@@ -326,7 +352,7 @@ function MultiEntityItemTable({ items, entities, valuesByEntity, onChange, readO
 // BARU: banner ringkas "Nama Depo + District di bawahnya" - ditaruh di
 // atas tiap bagian yg datanya terikat ke 1 Depo aktif (OPEX/Cost of
 // Money/SDM level Depo), supaya konteks selalu kelihatan tanpa scroll.
-function StepHeroDepo({ icon: Icon, eyebrow, title, depoName, depoControl, region, regionControl, area, areaOptions, onAreaChange, areaControl, mcs, mcControl, totalLabel, totalValue, t }) {
+function StepHeroDepo({ icon: Icon, eyebrow, title, depoName, depoControl, depoControlLabel, region, regionControl, area, areaOptions, onAreaChange, areaControl, mcs, mcControl, mcsLabel = "District", totalLabel, totalValue, t }) {
   const showDepoRow = depoControl !== undefined || depoName !== undefined;
   return (
     <div style={{ padding: "14px 18px 16px", borderRadius: 14, border: `1px solid ${t.blueBd}`, background: t.blueBg, marginBottom: 18, boxShadow: t.sm }}>
@@ -380,8 +406,13 @@ function StepHeroDepo({ icon: Icon, eyebrow, title, depoName, depoControl, regio
             </div>
 
             {/* Kolom 2 / Baris 1 — Depo + tombol Kelola Depo (icon only) */}
-            <div style={{ display: "flex", alignItems: "center", minWidth: 0 }}>
-              {depoControl || (
+            <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+              {depoControl ? (
+                <>
+                  {depoControlLabel && <span style={{ fontSize: 10, fontWeight: 800, color: t.blue, textTransform: "uppercase", letterSpacing: "0.05em", flexShrink: 0 }}>Depo</span>}
+                  {depoControl}
+                </>
+              ) : (
                 <>
                   <span style={{ fontSize: 10, fontWeight: 800, color: t.blue, textTransform: "uppercase", letterSpacing: "0.05em", marginRight: 8 }}>Depo</span>
                   <span style={{ fontSize: 14, fontWeight: 800, color: t.hi, textTransform: "uppercase" }}>{depoName || "—"}</span>
@@ -414,14 +445,19 @@ function StepHeroDepo({ icon: Icon, eyebrow, title, depoName, depoControl, regio
                 Langkah 3/4 lewat prop mcControl - permintaan user:
                 "perbaiki juga untuk 1-4 agar seragam"). */}
             <div style={{ display: "flex", alignItems: mcControl ? "center" : "flex-start", gap: 8, minWidth: 0 }}>
-              <span style={{ fontSize: 10, fontWeight: 800, color: t.blue, textTransform: "uppercase", letterSpacing: "0.05em", flexShrink: 0, marginTop: mcControl ? 0 : 7, whiteSpace: "nowrap" }}>District{!mcControl && mcs.length > 0 ? ` (${mcs.length})` : ""}</span>
+              <span style={{ fontSize: 10, fontWeight: 800, color: t.blue, textTransform: "uppercase", letterSpacing: "0.05em", flexShrink: 0, marginTop: mcControl ? 0 : 7, whiteSpace: "nowrap" }}>{mcsLabel}{!mcControl && mcs.length > 0 ? ` (${mcs.length})` : ""}</span>
               {mcControl ? mcControl : mcs.length === 0 ? (
                 <div style={{ fontSize: 11.5, color: t.lo, marginTop: 5 }}>Belum ada District di Depo ini.</div>
               ) : (
-                <div style={{ display: "flex", flexWrap: "wrap", gap: 6, maxHeight: 84, overflowY: "auto", paddingRight: 2 }}>
-                  {mcs.map((m) => (
-                    <span key={m} style={{ fontSize: 11, fontWeight: 700, color: t.hi, background: t.card, border: `1px solid ${t.line}`, borderRadius: 999, padding: "5px 12px", boxShadow: t.sm }}>{m}</span>
-                  ))}
+                <div style={{ position: "relative", flex: 1, minWidth: 0 }}>
+                  <div className="v2-scroll-hide" style={{ display: "flex", flexWrap: "wrap", alignContent: "flex-start", gap: 6, maxHeight: 76, overflowY: "auto" }}>
+                    {mcs.map((m) => (
+                      <span key={m} style={{ fontSize: 11, fontWeight: 700, color: t.hi, background: t.card, border: `1px solid ${t.line}`, borderRadius: 999, padding: "5px 12px", boxShadow: t.sm, whiteSpace: "nowrap" }}>{m}</span>
+                    ))}
+                  </div>
+                  {mcs.length > 6 && (
+                    <div style={{ position: "absolute", left: 0, right: 0, bottom: 0, height: 16, pointerEvents: "none", background: `linear-gradient(transparent, ${t.blueBg})` }} />
+                  )}
                 </div>
               )}
             </div>
@@ -545,10 +581,16 @@ export default function PNL_FormPengeluaranV2({ theme, profile, activeContext, c
   // LANGSUNG dari layar ini, tidak perlu lagi ke halaman admin terpisah
   // "Pengaturan Level SDM". Disimpan sbg override KHUSUS Partner yg
   // sedang login (partner_name = partnerName) - default global (berlaku
-  // Partner lain) tidak ikut berubah. Hanya role spm_sumatera yg boleh
-  // (lihat canManageSdmLevel) - partner/admin biasa tetap read-only.
+  // Partner lain) tidak ikut berubah.
+  // UPDATE (permintaan user - "mengapa pada sdm di level partner dia
+  // tidak bisa drag drag di sdm coba perbaiki"): awalnya cuma spm_sumatera
+  // yg boleh (partner/admin biasa read-only) - sekarang role partner
+  // (admin_mc/finance_mpx/admin_partner) JUGA boleh drag, krn yg diubah
+  // cuma override MILIK PARTNER SENDIRI (RLS di DB sudah dikunci ketat ke
+  // partner_name = partner yg login, lihat migrasi
+  // allow_partner_manage_own_sdm_level_override), bukan default global.
   const [movingLevelId, setMovingLevelId] = useState(null);
-  const canManageSdmLevel = hasRole(profile, "spm_sumatera");
+  const canManageSdmLevel = hasRole(profile, "spm_sumatera") || hasAnyRole(profile, ["admin_mc", "finance_mpx", "admin_partner"]);
   const moveSdmItemLevel = useCallback(async (itemId, newLevel) => {
     if (!partnerName || levelOfItem(itemId) === newLevel) return;
     setMovingLevelId(itemId);
@@ -725,13 +767,17 @@ export default function PNL_FormPengeluaranV2({ theme, profile, activeContext, c
   // di bawah ini, scope-nya di-WIDEN jadi SEMUA MC milik Partner ini
   // (semua Depo sekaligus, dari `mcList` yg sudah dimuat per-partner).
   const mcCodesInDepo = useMemo(() => mcListInSelectedDepo.map((m) => m.mc).sort(), [mcListInSelectedDepo]);
-  // Union District dari SEMUA Depo di Area aktif (linear dgn tabel
-  // "Level Depo" Langkah 1 yg juga menampilkan semua Depo di Area ini).
-  const mcCodesInArea = useMemo(() => {
-    const depoIds = new Set(depos.map((dp) => dp.id));
-    const mcIds = new Set((depoMcRows || []).filter((r) => depoIds.has(r.depo_id)).map((r) => r.mc));
-    return mcList.filter((m) => mcIds.has(m.mc)).map((m) => m.mc).sort();
-  }, [depos, depoMcRows, mcList]);
+  // BARU (permintaan user - "saat depo ini di hover akan muncul
+  // keterangan detail nya yakni mc di dalam depo tersebut"): dipakai di
+  // header kolom tabel "Level Depo" (OPEX & Cost of Money Langkah 1)
+  // lewat atribut title bawaan browser - native tooltip, tanpa komponen
+  // tambahan.
+  const mcCodesByDepoId = useMemo(() => {
+    const m = {};
+    (depoMcRows || []).forEach((r) => { (m[r.depo_id] ||= []).push(r.mc); });
+    Object.keys(m).forEach((id) => m[id].sort());
+    return m;
+  }, [depoMcRows]);
   const allMcsInPartner = useMemo(() => mcList.map((m) => m.mc).sort(), [mcList]);
   // Nama Depo asal tiap MC (dari pnl_v2_depo_mc) - dipakai nunjukin
   // "Depo: ..." di tiap kartu District section SDM, krn skrg 1 section
@@ -1116,19 +1162,62 @@ export default function PNL_FormPengeluaranV2({ theme, profile, activeContext, c
   const itemsForSdmLevel = useCallback((lvl) => itemsOf("SDM").filter((it) => levelOfItem(it.id) === lvl), [levelOfItem]);
   const sdmRegionsFiltered = useMemo(() => (sdmFilterRegion ? allRegions.filter((r) => r === sdmFilterRegion) : allRegions), [allRegions, sdmFilterRegion]);
   const sdmAreasFiltered = useMemo(() => (sdmFilterArea ? allAreas.filter((a) => a === sdmFilterArea) : allAreas), [allAreas, sdmFilterArea]);
-  const sdmDeposFiltered = useMemo(() => (sdmFilterDepoId ? deposAll.filter((dp) => dp.id === sdmFilterDepoId) : deposAll), [deposAll, sdmFilterDepoId]);
+  // FIX (bug report user - "solok bukannya belum ada deponya ya, mengapa
+  // disini menampilkan depo yang ada di bukittinggi pada saat area yang
+  // dipilih di solok"): Region/Area/Depo di Langkah SDM SEBELUMNYA adalah
+  // 3 filter yg TERPISAH SENDIRI-SENDIRI, saling tidak mempengaruhi - ganti
+  // Area jadi SOLOK TIDAK ikut menyaring/reset pilihan Depo yg masih
+  // nyangkut dari Area lain (TEST DEPO 1 = Area BUKITTINGGI), dan
+  // `sdmMcsFiltered` (daftar chip District yg tampil) SAMA SEKALI tidak
+  // memperhitungkan sdmFilterRegion/sdmFilterArea - cuma baca sdmFilterDepoId.
+  // Hasilnya: Area SOLOK dipilih, tapi Depo & District yg tampil tetap
+  // punya Area BUKITTINGGI - jelas salah & bikin bingung.
+  // Fix: depo pilihan yg sudah tidak nyambung ke Area/Region yg lagi
+  // aktif dianggap tidak berlaku (derivasi `sdmEffectiveDepoId`, pola sama
+  // spt `selectedDepoId` di atas - BUKAN reset via effect+setState), lalu
+  // Depo & District yg ditampilkan SELALU irisan (AND) dari ketiga filter
+  // Region+Area+Depo sekaligus, bukan cuma salah satunya.
+  const depoRegionOf = useMemo(() => {
+    const m = {};
+    Object.entries(depoAreaOf).forEach(([depoId, area]) => {
+      const region = mcList.find((x) => x.branch === area)?.region;
+      if (region) m[depoId] = region;
+    });
+    return m;
+  }, [depoAreaOf, mcList]);
+  const sdmEffectiveDepoId = useMemo(() => {
+    if (!sdmFilterDepoId) return "";
+    const area = depoAreaOf[sdmFilterDepoId];
+    if (sdmFilterArea && area && area !== sdmFilterArea) return "";
+    const region = depoRegionOf[sdmFilterDepoId];
+    if (sdmFilterRegion && region && region !== sdmFilterRegion) return "";
+    return sdmFilterDepoId;
+  }, [sdmFilterDepoId, sdmFilterArea, sdmFilterRegion, depoAreaOf, depoRegionOf]);
+  const sdmDeposFiltered = useMemo(() => deposAll.filter((dp) => {
+    if (sdmEffectiveDepoId) return dp.id === sdmEffectiveDepoId;
+    const area = depoAreaOf[dp.id];
+    if (sdmFilterArea && area && area !== sdmFilterArea) return false;
+    const region = depoRegionOf[dp.id];
+    if (sdmFilterRegion && region && region !== sdmFilterRegion) return false;
+    return true;
+  }), [deposAll, sdmEffectiveDepoId, sdmFilterArea, sdmFilterRegion, depoAreaOf, depoRegionOf]);
   const sdmMcsFiltered = useMemo(() => {
-    if (!sdmFilterDepoId) return allMcsInPartner;
-    const mcIds = new Set((depoMcRows || []).filter((r) => r.depo_id === sdmFilterDepoId).map((r) => r.mc));
-    return allMcsInPartner.filter((mc) => mcIds.has(mc));
-  }, [sdmFilterDepoId, allMcsInPartner, depoMcRows]);
+    let list = allMcsInPartner;
+    if (sdmFilterRegion) list = list.filter((mc) => mcList.find((m) => m.mc === mc)?.region === sdmFilterRegion);
+    if (sdmFilterArea) list = list.filter((mc) => mcList.find((m) => m.mc === mc)?.branch === sdmFilterArea);
+    if (sdmEffectiveDepoId) {
+      const mcIds = new Set((depoMcRows || []).filter((r) => r.depo_id === sdmEffectiveDepoId).map((r) => r.mc));
+      list = list.filter((mc) => mcIds.has(mc));
+    }
+    return list;
+  }, [sdmFilterRegion, sdmFilterArea, sdmEffectiveDepoId, allMcsInPartner, mcList, depoMcRows]);
   const sdmLevelEntityLabel = (lvl) => {
     if (lvl === "partner") return partnerName || "—";
     if (lvl === "region") return sdmRegionsFiltered.length ? (sdmFilterRegion || `Semua Region (${sdmRegionsFiltered.length})`) : "—";
     if (lvl === "area") return sdmAreasFiltered.length ? (sdmFilterArea || `Semua Area (${sdmAreasFiltered.length})`) : "—";
-    if (lvl === "mc") return sdmMcsFiltered.length ? `${sdmFilterDepoId ? "District" : "Semua District"} (${sdmMcsFiltered.length})` : "—";
+    if (lvl === "mc") return sdmMcsFiltered.length ? `${sdmEffectiveDepoId ? "District" : "Semua District"} (${sdmMcsFiltered.length})` : "—";
     if (sdmDeposFiltered.length === 0) return "—";
-    return sdmFilterDepoId ? (deposAll.find((dp) => dp.id === sdmFilterDepoId)?.depo_name || "—") : `Semua Depo (${sdmDeposFiltered.length})`;
+    return sdmEffectiveDepoId ? (deposAll.find((dp) => dp.id === sdmEffectiveDepoId)?.depo_name || "—") : `Semua Depo (${sdmDeposFiltered.length})`;
   };
   // ── Drag-and-drop item SDM antar level (ganti UI select lama) ────────
   const draggedItemIdRef = useRef(null);
@@ -1225,7 +1314,7 @@ export default function PNL_FormPengeluaranV2({ theme, profile, activeContext, c
                 ) : undefined}
                 region={currentRegion} area={contextBranch}
                 areaOptions={areaOptions} onAreaChange={editable ? onAreaChange : undefined}
-                mcs={mcCodesInArea}
+                mcs={mcCodesInDepo}
                 totalLabel="Total OPEX + Cost of Money"
                 totalValue={!needsDepoGate ? areaDepoSummary.totalOpex + areaDepoSummary.totalCostOfMoney : undefined}
                 t={t}
@@ -1261,7 +1350,7 @@ export default function PNL_FormPengeluaranV2({ theme, profile, activeContext, c
                       sekarang jadi baris penutup DI DALAM Card yg sama. */}
                   <Card t={t}><Body>
                     <SecLabel t={t}>Level Depo <span style={{ fontWeight: 500, color: t.lo }}>— {contextBranch || "Area ini"} ({depos.length})</span></SecLabel>
-                    <EntityColumnTable items={itemsOf("OPEX")} entities={depos.map((dp) => ({ key: dp.id, label: dp.depo_name }))} valuesByEntity={depoAllValues} onChange={setDepoAllItemValue} readOnly={!editable || depos.length === 0} showKategori emptyLabel="Belum ada Depo di Area ini." t={t} />
+                    <EntityColumnTable items={itemsOf("OPEX")} entities={depos.map((dp) => ({ key: dp.id, label: dp.depo_name, mcs: mcCodesByDepoId[dp.id] || [] }))} valuesByEntity={depoAllValues} onChange={setDepoAllItemValue} readOnly={!editable || depos.length === 0} showKategori emptyLabel="Belum ada Depo di Area ini." t={t} />
                     <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, marginTop: 16, paddingTop: 16, borderTop: `1px solid ${t.line}` }}>
                       <span style={{ fontSize: 12, fontWeight: 800, letterSpacing: "0.06em", textTransform: "uppercase", color: t.mid }}>Total OPEX</span>
                       <span style={{ fontSize: 20, fontWeight: 800, color: t.hi, fontVariantNumeric: "tabular-nums" }}>{fmtIDR(areaDepoSummary.totalOpex)}</span>
@@ -1272,7 +1361,7 @@ export default function PNL_FormPengeluaranV2({ theme, profile, activeContext, c
                       tabel item + Total Cost of Money digabung 1 Card. */}
                   <Card t={t}><Body>
                     <SecLabel t={t}>Level Depo <span style={{ fontWeight: 500, color: t.lo }}>— {contextBranch || "Area ini"} ({depos.length})</span></SecLabel>
-                    <EntityColumnTable items={itemsOf("COST OF MONEY")} entities={depos.map((dp) => ({ key: dp.id, label: dp.depo_name }))} valuesByEntity={depoAllValues} onChange={setDepoAllItemValue} readOnly={!editable || depos.length === 0} showKategori emptyLabel="Belum ada Depo di Area ini." t={t} />
+                    <EntityColumnTable items={itemsOf("COST OF MONEY")} entities={depos.map((dp) => ({ key: dp.id, label: dp.depo_name, mcs: mcCodesByDepoId[dp.id] || [] }))} valuesByEntity={depoAllValues} onChange={setDepoAllItemValue} readOnly={!editable || depos.length === 0} showKategori emptyLabel="Belum ada Depo di Area ini." t={t} />
                     <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, marginTop: 16, paddingTop: 16, borderTop: `1px solid ${t.line}` }}>
                       <span style={{ fontSize: 12, fontWeight: 800, letterSpacing: "0.06em", textTransform: "uppercase", color: t.mid }}>Total Cost of Money</span>
                       <span style={{ fontSize: 20, fontWeight: 800, color: t.hi, fontVariantNumeric: "tabular-nums" }}>{fmtIDR(areaDepoSummary.totalCostOfMoney)}</span>
@@ -1295,8 +1384,9 @@ export default function PNL_FormPengeluaranV2({ theme, profile, activeContext, c
                   <SdmFilterSelect value={sdmFilterArea} onChange={setSdmFilterArea} options={allAreas.map((a) => ({ value: a, label: a }))} allLabel={`Semua Area (${allAreas.length})`} t={t} />
                 ) : undefined}
                 depoControl={!needsDepoGate ? (
-                  <SdmFilterSelect value={sdmFilterDepoId} onChange={setSdmFilterDepoId} options={deposAll.map((dp) => ({ value: dp.id, label: dp.depo_name }))} allLabel={`Semua Depo (${allDepoIds.length})`} t={t} />
+                  <SdmFilterSelect value={sdmEffectiveDepoId} onChange={setSdmFilterDepoId} options={sdmDeposFiltered.map((dp) => ({ value: dp.id, label: dp.depo_name }))} allLabel={`Semua Depo (${sdmDeposFiltered.length})`} t={t} />
                 ) : undefined}
+                depoControlLabel
                 mcs={sdmMcsFiltered}
                 totalLabel="Total SDM"
                 totalValue={!needsDepoGate ? sdmSummary.totalSdm : undefined}

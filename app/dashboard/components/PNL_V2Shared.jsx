@@ -104,22 +104,36 @@ export const V2Styles = ({ d, t }) => (
     .v2btn-p:hover{box-shadow:0 4px 18px rgba(237,28,36,0.42);transform:translateY(-1px)} .v2btn-p:disabled{opacity:0.55;cursor:not-allowed;transform:none;box-shadow:none}
     .v2btn-g{display:inline-flex;align-items:center;gap:6px;padding:9px 13px;border-radius:9px;border:1px solid ${t.line};background:${t.sub};cursor:pointer;font-size:12px;font-weight:700;letter-spacing:0.05em;text-transform:uppercase;color:${t.mid};transition:all 0.13s;font-family:inherit}
     .v2btn-g:hover{border-color:#ED1C24;color:#ED1C24} .v2btn-g:disabled{opacity:0.55;cursor:not-allowed}
+    .v2-scroll-hide{scrollbar-width:none;-ms-overflow-style:none}
+    .v2-scroll-hide::-webkit-scrollbar{display:none;width:0;height:0}
   `}</style>
 );
 
 // Input angka dgn pemisah ribuan (1.250.000). Selama fokus menampilkan teks
 // yang sedang diketik; di luar fokus selalu turunan dari numericValue.
-export const NumInput = React.memo(function NumInput({ numericValue, onChange, readOnly, center, placeholder }) {
+// BARU (permintaan user - "perbaiki agar bisa input 0 di margin penjualan
+// untuk menandai yang ada penjualan namun marginnya 0"): sebelumnya nilai
+// 0 SELALU ditampilkan kosong (blank) - sengaja, biar baris yg belum
+// diisi sama sekali tidak kelihatan penuh angka 0. Tapi ini bikin "margin
+// Rp 0 krn memang ada penjualan tanpa untung" jadi TIDAK BISA dibedakan
+// dari "belum diisi sama sekali" (keduanya sama2 keliatan blank).
+// `allowExplicitZero` (opt-in, default false - SEMUA pemakaian NumInput
+// lain tetap persis seperti sebelumnya) membuka mode baru: numericValue
+// `null` = belum diisi (blank), numericValue `0` = sudah ditandai 0
+// (tampil "0"). Mengosongkan field lagi mengembalikannya ke null (bukan
+// 0), supaya tetap bisa "batal menandai" balik ke belum-diisi.
+export const NumInput = React.memo(function NumInput({ numericValue, onChange, readOnly, center, placeholder, allowExplicitZero }) {
   const [editing, setEditing] = useState(null);
-  const n = numOrZero(numericValue);
-  const shown = editing !== null ? editing : (n === 0 ? "" : toSep(n));
+  const isUnset = allowExplicitZero && (numericValue === null || numericValue === undefined);
+  const n = isUnset ? null : numOrZero(numericValue);
+  const shown = editing !== null ? editing : (n === null ? "" : (n === 0 && !allowExplicitZero ? "" : toSep(n)));
   return (
     <input type="text" inputMode="numeric" value={shown} readOnly={readOnly}
       placeholder={readOnly ? "—" : (placeholder ?? "0")}
       className={`v2i${center ? " v2i-c" : ""}${readOnly ? " v2i-ro" : ""}`}
-      onFocus={() => { if (!readOnly) setEditing(n === 0 ? "" : toSep(n)); }}
+      onFocus={() => { if (!readOnly) setEditing(n === null || n === 0 ? "" : toSep(n)); }}
       onBlur={() => setEditing(null)}
-      onChange={(e) => { if (readOnly) return; const raw = e.target.value.replace(/\D/g, ""); setEditing(toSep(raw)); onChange?.(raw === "" ? 0 : Number(raw)); }} />
+      onChange={(e) => { if (readOnly) return; const raw = e.target.value.replace(/\D/g, ""); setEditing(toSep(raw)); onChange?.(raw === "" ? (allowExplicitZero ? null : 0) : Number(raw)); }} />
   );
 });
 

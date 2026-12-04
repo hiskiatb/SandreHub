@@ -701,10 +701,15 @@ export default function DashboardPage() {
   // eksplisit supaya kedua arah itu dibenerin.
   const isAdminArea = hasRole(profile, "admin_area");
   // Partner Level/Circle/Region Level (permintaan user - "Tambahkan
-  // Partner Level, Circle, Region Level dari data dse itu juga") - READ-
-  // ONLY, cuma lihat Prod. & AR scoped ke pt_name/circle/region masing2
-  // (RLS di DB), tidak dapat gate edit (canEditPendapatan/canEdit) spt
-  // isMPX/isAdminArea, dan tidak dapat akses PNL MPX.
+  // Partner Level, Circle, Region Level dari data dse itu juga") - awalnya
+  // READ-ONLY total (cuma lihat Prod. & AR scoped ke pt_name/circle/region
+  // masing2 via RLS di DB). UPDATE (permintaan user - "mengapa view only
+  // harusnya partner bisa isi"): admin_partner (Partner Level SEBENARNYA,
+  // 1 MDI) SEKARANG dapat EDIT juga - diikutkan ke canEditPendapatan/
+  // canEdit & menu "MDI P&L Report" (lihat isAdminPartnerRole di bawah),
+  // partner-nya dikunci ke profile.partner_name sendiri (lihat canPnl).
+  // admin_circle/admin_region TETAP read-only & tidak dapat akses PNL MPX
+  // (scope mereka lintas-partner, bukan 1 partner spesifik).
   // UPDATE (permintaan user - "1. Dashboard, DF&Champions, Raw Data = per
   // partner, 2. +YTD Summary = per region, 3. +Forecast = all circle
   // Sumatera"): ketiga role ini SEKARANG dapat akses Payout Tracker juga,
@@ -761,11 +766,11 @@ export default function DashboardPage() {
   // ── PNL form access ───────────────────────────────────────────────────────
   const canPnl = useMemo(() => {
     if (!activePartner || !activeBranch) return false;
-    if (isMPX && activePartner !== profile?.partner_name) return false;
+    if ((isMPX || isAdminPartnerRole) && activePartner !== profile?.partner_name) return false;
     const partnerTypes = [...new Set(masterData.filter(i => i.partner_name === activePartner).map(i => i.mpc_mp3))];
     if (partnerTypes.length > 1 && (!activeType || activeType === "ALL")) return false;
     return true;
-  }, [activePartner, activeBranch, activeType, isMPX, profile?.partner_name, masterData]);
+  }, [activePartner, activeBranch, activeType, isMPX, isAdminPartnerRole, profile?.partner_name, masterData]);
 
   const availableYears  = useMemo(() => Array.from({ length: CURRENT_YEAR - 2026 + 1 }, (_, i) => (2026 + i).toString()).reverse(), []);
   // CUTOVER V1/V2 (permintaan user - "untuk start periode di v2 ini hanya
@@ -863,7 +868,7 @@ export default function DashboardPage() {
       let mapData = [];
       if (!isCseOrSdp) {
         let query = supabase.from("partner_branches").select("*").order("partner_name", { ascending: true });
-        if (prof?.role === "admin_partner_mdi" || prof?.role === "admin_mc") query = query.eq("partner_name", prof?.partner_name);
+        if (prof?.role === "admin_partner_mdi" || prof?.role === "admin_mc" || prof?.role === "admin_partner") query = query.eq("partner_name", prof?.partner_name);
         const lockedRegion = IOH_ROLE_REGION_MAP[prof?.role];
         if (lockedRegion) query = query.eq("region", lockedRegion);
         const { data } = await query;
@@ -896,7 +901,7 @@ export default function DashboardPage() {
       setProfile(prof);
       setMasterDataV1(mapData);
       setMasterDataV2(mapDataV2);
-      if (prof?.role === "admin_partner_mdi" || prof?.role === "admin_mc") setActivePartner(prof?.partner_name || "");
+      if (prof?.role === "admin_partner_mdi" || prof?.role === "admin_mc" || prof?.role === "admin_partner") setActivePartner(prof?.partner_name || "");
       const lockedRegion = IOH_ROLE_REGION_MAP[prof?.role];
       if (lockedRegion) setActiveRegion(lockedRegion);
 
@@ -1298,10 +1303,12 @@ export default function DashboardPage() {
                   {availableTypes.map(tp => <option key={tp} value={tp}>{tp}</option>)}
                 </FilterSelect>
               )}
-              <FilterSelect label={activePartner ? (availableBranches.length > 1 ? "Area (pilih salah satu)" : "Area") : "Area (bisa pilih langsung)"}
+              <FilterSelect label={activePartner ? (view === "summary-v2" ? "Area (atau Semua Area)" : availableBranches.length > 1 ? "Area (pilih salah satu)" : "Area") : "Area (bisa pilih langsung)"}
                 icon={<Store size={12} />} value={activePartner ? activeBranch : ""} onChange={handleBranchPickerChange}
                 t={t} d={d} disabled={!activePartner && branchPickerGroups.length === 0}>
-                <option value="" disabled>Pilih Area</option>
+                {view === "summary-v2" && activePartner
+                  ? <option value="">— Semua Area (akumulasi Partner ini) —</option>
+                  : <option value="" disabled>Pilih Area</option>}
                 {activePartner
                   ? (availableBranchGroups.length > 1
                       ? availableBranchGroups.map(g => (
@@ -1320,7 +1327,7 @@ export default function DashboardPage() {
                       </optgroup>
                     ))}
               </FilterSelect>
-              {activePartner && (!activeBranch || (availableTypes.length > 1 && activeType === "ALL")) && (
+              {activePartner && ((!activeBranch && view !== "summary-v2") || (availableTypes.length > 1 && activeType === "ALL")) && (
                 <div style={{ padding: "8px 11px", borderRadius: 7, fontSize: 11, fontWeight: 500, background: t.yellowBg, border: `1px solid ${t.yellowBd}`, color: t.yellow, display: "flex", alignItems: "flex-start", gap: 7, lineHeight: 1.45 }}>
                   <AlertTriangle size={11} style={{ flexShrink: 0, marginTop: 1 }} />
                   <span>{availableTypes.length > 1 && activeType === "ALL" ? "Pilih tipe MPC/MP3 untuk melanjutkan." : "Pilih area untuk membuka laporan."}</span>
@@ -1370,7 +1377,7 @@ export default function DashboardPage() {
                       Level") + SPM (mengisi "Data Provided Area Level") -
                       jadi gate-nya isSPM || isMPX || isAdminArea, bukan
                       exclude seperti V1. */}
-                  {(isSPM || isMPX || isAdminArea) && (
+                  {(isSPM || isMPX || isAdminArea || isAdminPartnerRole) && (
                     <>
                       <div style={{ display: "flex", alignItems: "center", gap: 2 }}>
                         <button onClick={() => navigate("pnl-mpx-v2")} className={`snav${(view === "pnl-mpx-v2" || PNL_MPX_V2_VIEWS.has(view)) ? " active" : ""}`} style={{ flex: 1 }}>
@@ -2152,7 +2159,7 @@ export default function DashboardPage() {
             )}
 
             {/* ── Landing "MPX P&L Report V2" — 3 modul yang sama dgn V1 ── */}
-            {view === "pnl-mpx-v2" && (isSPM || isMPX || isAdminArea) && (
+            {view === "pnl-mpx-v2" && (isSPM || isMPX || isAdminArea || isAdminPartnerRole) && (
               <motion.div key="pnl-mpx-v2" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ duration: 0.18 }}>
                 <div style={{ borderRadius: 12, border: `1px solid ${t.line}`, background: t.surface, boxShadow: t.shadowSm, overflow: "hidden" }}>
                   <div style={{ padding: "24px 28px" }}>
@@ -2316,7 +2323,7 @@ export default function DashboardPage() {
                     Cabang dulu krn itu form ISIAN utk 1 partner/branch
                     spesifik, bukan laporan baca-saja. */}
                 {(!canPnl && view !== "summary-v2") ? (
-                  <PnlPickerPrompt t={t} d={d} isSPM={isSPM} isMPX={isMPX || isAdminArea} isIOHAny={isIOHAny} iohLockedRegion={iohLockedRegion}
+                  <PnlPickerPrompt t={t} d={d} isSPM={isSPM} isMPX={isMPX || isAdminArea || isAdminPartnerRole} isIOHAny={isIOHAny} iohLockedRegion={iohLockedRegion}
                     regions={regions} filteredPartners={filteredPartners} availableTypes={availableTypes} availableBranches={availableBranches}
                     partnerOptionLabel={partnerOptionLabel}
                     activeRegion={activeRegion} setActiveRegion={setActiveRegion}
@@ -2365,13 +2372,13 @@ export default function DashboardPage() {
                           <div style={{ display: "flex", alignItems: "center", borderRight: (activePartner && availableTypes.length > 1) ? `1px solid ${t.inputBd}` : "none", height: "100%", position: "relative", minWidth: 0 }}>
                             <Building2 size={13} style={{ color: t.blue, marginLeft: 11, flexShrink: 0 }} />
                             <div style={{ position: "relative", display: "flex", alignItems: "center", minWidth: 0 }}>
-                              <select value={activePartner} disabled={isMPX}
+                              <select value={activePartner} disabled={isMPX || isAdminPartnerRole}
                                 onChange={e => { setActivePartner(e.target.value); setActiveBranch(""); setActiveType("ALL"); }}
-                                style={{ appearance: "none", WebkitAppearance: "none", MozAppearance: "none", background: "transparent", border: "none", fontSize: 13.5, fontWeight: 600, color: t.hi, cursor: isMPX ? "default" : "pointer", paddingLeft: 7, paddingRight: 24, height: 36, fontFamily: "inherit" }}>
+                                style={{ appearance: "none", WebkitAppearance: "none", MozAppearance: "none", background: "transparent", border: "none", fontSize: 13.5, fontWeight: 600, color: t.hi, cursor: (isMPX || isAdminPartnerRole) ? "default" : "pointer", paddingLeft: 7, paddingRight: 24, height: 36, fontFamily: "inherit" }}>
                                 <option value="" disabled>Pilih Partner</option>
                                 {filteredPartners.map(pn => <option key={pn} value={pn}>{pn}</option>)}
                               </select>
-                              {!isMPX && <ChevronDown size={12} style={{ position: "absolute", right: 6, pointerEvents: "none", color: t.lo }} />}
+                              {!(isMPX || isAdminPartnerRole) && <ChevronDown size={12} style={{ position: "absolute", right: 6, pointerEvents: "none", color: t.lo }} />}
                             </div>
                           </div>
                           {activePartner && availableTypes.length > 1 && (
@@ -2385,6 +2392,34 @@ export default function DashboardPage() {
                             </div>
                           )}
                         </div>
+                        {/* BARU (permintaan user - "harusnya bisa pilih area
+                            juga disamping partner ini"): pill header V2
+                            sebelumnya cuma ada Partner(+Tipe), TANPA Area
+                            sama sekali - beda dari sidebar Laporan P&L V1
+                            yg sudah punya Area. Tambah pill Area di sini,
+                            gaya sama persis. Khusus tab Summary V2: opsi
+                            "Semua Area" ikut tersedia (akumulasi 1 Partner,
+                            lihat PNL_SummaryV2.jsx) - tab Pendapatan/
+                            Pengeluaran V2 tetap wajib pilih 1 Area spesifik
+                            spt sebelumnya (effect auto-pick di atas yg
+                            urus default-nya). */}
+                        {activePartner && !(availableTypes.length > 1 && activeType === "ALL") && (
+                          <div style={{ display: "flex", alignItems: "center", border: `1px solid ${t.inputBd}`, borderRadius: 8, background: t.inputBg, height: 36, overflow: "hidden", flexShrink: 0, minWidth: 0 }}>
+                            <div style={{ display: "flex", alignItems: "center", height: "100%", position: "relative", minWidth: 0 }}>
+                              <Store size={13} style={{ color: t.blue, marginLeft: 11, flexShrink: 0 }} />
+                              <div style={{ position: "relative", display: "flex", alignItems: "center", minWidth: 0 }}>
+                                <select value={activeBranch} onChange={e => setActiveBranch(e.target.value)}
+                                  style={{ appearance: "none", WebkitAppearance: "none", MozAppearance: "none", background: "transparent", border: "none", fontSize: 13.5, fontWeight: 500, color: t.hi, cursor: "pointer", paddingLeft: 7, paddingRight: 24, height: 36, fontFamily: "inherit", minWidth: 0, maxWidth: 180, textOverflow: "ellipsis" }}>
+                                  {view === "summary-v2"
+                                    ? <option value="">Semua Area</option>
+                                    : <option value="" disabled>Pilih Area</option>}
+                                  {availableBranches.map(b => <option key={b} value={b}>{b}</option>)}
+                                </select>
+                                <ChevronDown size={12} style={{ position: "absolute", right: 6, pointerEvents: "none", color: t.lo }} />
+                              </div>
+                            </div>
+                          </div>
+                        )}
                         {view !== "pengeluaran-v2" && view !== "pendapatan-v2" && (
                           <div style={{ display: "flex", alignItems: "center", border: `1px solid ${t.inputBd}`, borderRadius: 8, background: t.inputBg, height: 36, overflow: "hidden", flexShrink: 0, minWidth: 0 }}>
                             <div style={{ display: "flex", alignItems: "center", borderRight: `1px solid ${t.inputBd}`, height: "100%", position: "relative", minWidth: 0 }}>
@@ -2424,7 +2459,7 @@ export default function DashboardPage() {
                                 profile={profile}
                                 setIsFormDirty={isReadOnly ? undefined : setFormDirty}
                                 readOnly={isReadOnly}
-                                canEditPendapatan={isMPX || isAdminArea || isSPM}
+                                canEditPendapatan={isMPX || isAdminArea || isSPM || isAdminPartnerRole}
                                 activeContext={{ branch: activeBranch, month: activeMonth, year: activeYear, mpxName: activePartner, mpxType }}
                                 masterData={masterData}
                                 showRegionPicker={isSPM || isIOHAny}
@@ -2468,7 +2503,7 @@ export default function DashboardPage() {
                                 profile={profile}
                                 setIsFormDirty={isReadOnly ? undefined : setFormDirty}
                                 readOnly={isReadOnly}
-                                canEdit={isMPX || isAdminArea || isSPM}
+                                canEdit={isMPX || isAdminArea || isSPM || isAdminPartnerRole}
                                 activeContext={{ branch: activeBranch, month: activeMonth, year: activeYear, mpxName: activePartner, mpxType }}
                                 areaOptions={availableBranches}
                                 onAreaChange={isReadOnly ? undefined : setActiveBranch}

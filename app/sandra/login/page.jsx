@@ -164,7 +164,23 @@ function SandraLoginInner() {
         setErrMsg(verifyJson.error || "Kode OTP salah atau sudah tidak berlaku.");
         return;
       }
-      const { error: verifyErr } = await supabase.auth.verifyOtp({ token_hash: verifyJson.token_hash, type: "magiclink" });
+      // FIX (temuan user - "saat login pertama kali ... masukkan otp error,
+      // namun saat percobaan kedua aman"): generateLink di server (endpoint
+      // di atas) SUDAH retry 3x utk hiccup transient, tapi langkah
+      // verifyOtp DI SINI (client, menukar token_hash jadi sesi asli) belum
+      // - kalau GAGAL di percobaan pertama krn hiccup jaringan sesaat, OTP
+      // di server SUDAH ditandai terpakai (lihat komentar di route.js),
+      // jadi user terjebak harus "Kirim Ulang OTP" dulu baru bisa coba lagi
+      // - persis simtom yg dilaporkan. verifyOtp tidak menandai token_hash
+      // terpakai kalau gagal (cuma kalau SUKSES), jadi aman di-retry dgn
+      // token_hash yang sama tanpa minta kode baru.
+      let verifyErr = null;
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        const res = await supabase.auth.verifyOtp({ token_hash: verifyJson.token_hash, type: "magiclink" });
+        verifyErr = res.error;
+        if (!verifyErr) break;
+        if (attempt < 3) await new Promise((r) => setTimeout(r, 400 * attempt));
+      }
       if (verifyErr) {
         setErrMsg("Gagal membuat sesi login. Coba lagi.");
         return;

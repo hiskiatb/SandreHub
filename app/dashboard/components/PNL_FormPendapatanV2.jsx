@@ -81,7 +81,11 @@ export function summarizePendapatan(row) {
   return { totalIm3, total3id, totalMargin, luarTemplate, totalDataProvided, grandTotal: totalMargin + luarTemplate + totalDataProvided };
 }
 
-const emptyMargin = () => Object.fromEntries(MARGIN_ROWS.map((r) => [r.id, { im3: 0, id3: 0 }]));
+// BARU (permintaan user - "perbaiki agar bisa input 0 di margin
+// penjualan untuk menandai yang ada penjualan namun marginnya 0"): default
+// null (belum diisi), BUKAN 0 - supaya 0 beneran bisa ditandai beda dari
+// belum diisi (lihat allowExplicitZero di NumInput/PNL_V2Shared.jsx).
+const emptyMargin = () => Object.fromEntries(MARGIN_ROWS.map((r) => [r.id, { im3: null, id3: null }]));
 const emptyDataProvided = () => Object.fromEntries(DATA_PROVIDED_ROWS.map((r) => [r.id, 0]));
 
 const LockNote = ({ children, t }) => (
@@ -147,7 +151,7 @@ export default function PNL_FormPendapatanV2({ theme, profile, activeContext, ca
       if (error) console.error("[PNL_FormPendapatanV2] gagal load:", error.message);
       const m = emptyMargin(), dp = emptyDataProvided();
       if (data) {
-        MARGIN_ROWS.forEach((r) => { m[r.id] = { im3: numOrZero(data[`margin_${r.id}`]), id3: numOrZero(data[`margin_${r.id}_3id`]) }; });
+        MARGIN_ROWS.forEach((r) => { m[r.id] = { im3: data[`margin_${r.id}`] ?? null, id3: data[`margin_${r.id}_3id`] ?? null }; });
         DATA_PROVIDED_ROWS.forEach((r) => { dp[r.id] = numOrZero(data[r.id]); });
       }
       setMargin(m);
@@ -189,8 +193,8 @@ export default function PNL_FormPendapatanV2({ theme, profile, activeContext, ca
       if (canEditIncome) {
         payload.split_im3_3id = true; // IM3 & 3ID selalu dipisah
         MARGIN_ROWS.forEach((r) => {
-          payload[`margin_${r.id}`] = numOrZero(margin[r.id]?.im3);
-          payload[`margin_${r.id}_3id`] = numOrZero(margin[r.id]?.id3);
+          payload[`margin_${r.id}`] = margin[r.id]?.im3 ?? null;
+          payload[`margin_${r.id}_3id`] = margin[r.id]?.id3 ?? null;
         });
         payload.luar_template_amount = numOrZero(luarTemplateAmount);
         payload.luar_template_note = luarTemplateNote || null;
@@ -307,11 +311,11 @@ export default function PNL_FormPendapatanV2({ theme, profile, activeContext, ca
                         <tr key={r.id} className="v2row" style={{ borderBottom: `1px solid ${t.lineH}` }}>
                           <td style={{ padding: "9px 8px", fontWeight: 700, color: t.hi }}>{r.label}</td>
                           <td style={{ padding: "9px 6px", width: 190 }}>
-                            <NumInput numericValue={margin[r.id]?.im3} readOnly={!canEditIncome}
+                            <NumInput numericValue={margin[r.id]?.im3} readOnly={!canEditIncome} allowExplicitZero
                               onChange={(v) => { setMargin((p) => ({ ...p, [r.id]: { ...p[r.id], im3: v } })); markDirty(); }} />
                           </td>
                           <td style={{ padding: "9px 6px", width: 190 }}>
-                            <NumInput numericValue={margin[r.id]?.id3} readOnly={!canEditIncome}
+                            <NumInput numericValue={margin[r.id]?.id3} readOnly={!canEditIncome} allowExplicitZero
                               onChange={(v) => { setMargin((p) => ({ ...p, [r.id]: { ...p[r.id], id3: v } })); markDirty(); }} />
                           </td>
                           <td style={{ padding: "9px 8px", width: 140 }}><div style={rowTotalStyle(rowTotal)}>{fmtIDR(rowTotal)}</div></td>

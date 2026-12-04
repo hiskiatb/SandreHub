@@ -78,8 +78,24 @@ function Toast({ msg, type, onClose }) {
 // 2 ini sejauh ini (sejajar USER_MGMT_ROLES di page.jsx, tapi cuma yg
 // `ready` & punya tabel emails-nya sendiri).
 const EXPORT_ROLES = [
-  { k: "admin_mc", label: "Admin MC", sheetPrefix: "Admin MC" },
-  { k: "admin_area", label: "Admin Area", sheetPrefix: "Admin Area" },
+  { k: "admin_mc", label: "Admin MC", sheetPrefix: "Admin MC", shape: "mc" },
+  { k: "admin_area", label: "Admin Area", sheetPrefix: "Admin Area", shape: "area" },
+  // BARU (permintaan user - "coba tambahkan fitur untuk export mapping
+  // admin"): 3 role "Level" (Partner/Circle/Region, dikelola lewat
+  // AdminLevelMapping.jsx) ikut digabung ke export/upload ini juga -
+  // bedanya role2 ini FLAT (1 baris = 1 Partner/Circle/Region, tidak
+  // dipecah per Region krn mereka SENDIRI levelnya setara/di atas Region),
+  // jadi tiap role cuma jadi 1 sheet (bukan N sheet per Region kayak MC/
+  // Area). Lihat shape:"flat" di loadRoleData/buildFlatSheet/processSheet.
+  { k: "admin_partner", label: "Partner Level", sheetPrefix: "Partner Level", shape: "flat",
+    mappingTable: "mf_dse_admin_partner_mapping", emailsTable: "mf_dse_admin_partner_emails",
+    codeField: "mdi", codeHeader: "Partner (MDI)" },
+  { k: "admin_circle", label: "Circle", sheetPrefix: "Circle", shape: "flat",
+    mappingTable: "mf_dse_admin_circle_mapping", emailsTable: "mf_dse_admin_circle_emails",
+    codeField: "circle", codeHeader: "Circle" },
+  { k: "admin_region", label: "Region Level", sheetPrefix: "Region Level", shape: "flat",
+    mappingTable: "mf_dse_admin_region_mapping", emailsTable: "mf_dse_admin_region_emails",
+    codeField: "region", codeHeader: "Region", extraField: "circle", extraHeader: "Circle" },
 ];
 
 export default function CombinedEmailExport({ theme }) {
@@ -120,6 +136,31 @@ export default function CombinedEmailExport({ theme }) {
   // role, dibangun persis sama logic displayRows/emailsByMc(Branch) di
   // AdminMcMapping.jsx/AdminAreaMapping.jsx - tapi langsung fetch fresh di
   // sini (komponen ini tidak share state dgn 2 komponen itu).
+  // Role FLAT (Partner/Circle/Region) - tidak ada cross-ref ke Database DSE
+  // ataupun pemecahan per-Region (role2 ini levelnya sendiri setara/di atas
+  // Region), jadi jauh lebih simpel: langsung baca mapping+emails table-nya.
+  const loadFlatRoleData = async (role) => {
+    const [{ data: mappingRows }, { data: emailRows }] = await Promise.all([
+      supabase.from(role.mappingTable).select("*"),
+      supabase.from(role.emailsTable).select("*"),
+    ]);
+    const mappingById = new Map((mappingRows || []).map((m) => [m.id, m]));
+    const emailsByCode = new Map();
+    (emailRows || []).forEach((e) => {
+      const mapping = mappingById.get(e.mapping_id);
+      const code = mapping?.[role.codeField];
+      if (!code) return;
+      const key = code.toLowerCase();
+      if (!emailsByCode.has(key)) emailsByCode.set(key, []);
+      emailsByCode.get(key).push(e);
+    });
+    const displayRows = (mappingRows || [])
+      .filter((r) => r[role.codeField])
+      .map((r) => ({ code: r[role.codeField], extra: role.extraField ? (r[role.extraField] || "") : undefined, full_name: r.full_name || "" }))
+      .sort((a, b) => a.code.localeCompare(b.code));
+    return { shape: "flat", emailsByCode, displayRows };
+  };
+
   const loadRoleData = async (roleKey) => {
     const isMc = roleKey === "admin_mc";
     const codeField = isMc ? "mc" : "branch";
@@ -257,15 +298,98 @@ export default function CombinedEmailExport({ theme }) {
     return totalRows;
   };
 
+  const buildFlatSheet = (ExcelJS, wb, sheetName, role, rows, emailsByCode) => {
+    const head = [role.codeHeader, ...(role.extraHeader ? [role.extraHeader] : []), "#", "Nama Admin", "Email Admin"];
+    const mergeCols = role.extraHeader ? [1, 2] : [1];
+    const lastCol = head.length;
+    const goldFromCol = lastCol - 2; // kolom "#" ke atas pakai gold, sisanya merah
+    const MAX_SLOTS = 4;
+
+    const blocks = [];
+    rows.forEach((r) => {
+      const emails = (emailsByCode.get(r.code.toLowerCase()) || []).filter((e) => e.active !== false);
+      const filledSlots = emails.slice(0, MAX_SLOTS).map((e) => ({ e, filled: true }));
+      const emptySlots = Array.from({ length: Math.max(MAX_SLOTS - filledSlots.length, 0) }, () => ({ e: null, filled: false }));
+      const slots = [...filledSlots, ...emptySlots];
+      blocks.push({
+        rowCount: slots.length,
+        rows: slots.map((slot, i) => {
+          const { e, filled } = slot;
+          const base = role.extraHeader ? [r.code || "", r.extra || ""] : [r.code || ""];
+          return [...base, i + 1, filled ? (e.label || r.full_name || `Admin ${i + 1}`) : "Kosong", filled ? (e.email || "") : "—"];
+        }),
+      });
+    });
+    const totalRows = blocks.reduce((n, b) => n + b.rowCount, 0);
+
+    const safeName = sheetName.replace(/[:\\/?*[\]]/g, "-").slice(0, 31);
+    const ws = wb.addWorksheet(safeName);
+    ws.columns = role.extraHeader
+      ? [{ width: 26 }, { width: 18 }, { width: 4 }, { width: 28 }, { width: 30 }]
+      : [{ width: 30 }, { width: 4 }, { width: 28 }, { width: 30 }];
+    const thinBorder = { top: { style: "thin" }, left: { style: "thin" }, bottom: { style: "thin" }, right: { style: "thin" } };
+    const RED = "FFC00000";
+    const GOLD = "FFE8A33D";
+    const headerRow = ws.addRow(head);
+    headerRow.eachCell((cell, colNumber) => {
+      cell.font = { bold: true, color: { argb: "FFFFFFFF" } };
+      cell.border = { top: { style: "medium" }, left: { style: "medium" }, bottom: { style: "medium" }, right: { style: "medium" } };
+      cell.alignment = { vertical: "middle", horizontal: "center" };
+      cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: colNumber < goldFromCol ? RED : GOLD } };
+    });
+    headerRow.height = 22;
+    ws.views = [{ state: "frozen", ySplit: 1 }];
+    ws.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: lastCol } };
+
+    if (totalRows === 0) {
+      const emptyRow = ws.addRow(new Array(lastCol).fill(""));
+      emptyRow.eachCell((cell) => { cell.border = thinBorder; });
+    } else {
+      blocks.forEach((block) => {
+        const startRow = ws.rowCount + 1;
+        block.rows.forEach((r) => {
+          const row = ws.addRow(r);
+          row.eachCell((cell) => { cell.border = thinBorder; });
+        });
+        const endRow = ws.rowCount;
+        for (let col = mergeCols.length + 1; col <= lastCol; col++) {
+          const topCell = ws.getCell(startRow, col);
+          topCell.border = { ...topCell.border, top: { style: "medium" } };
+          const bottomCell = ws.getCell(endRow, col);
+          bottomCell.border = { ...bottomCell.border, bottom: { style: "medium" } };
+        }
+        const applyMergedBorder = (col) => {
+          const cell = ws.getCell(startRow, col);
+          cell.alignment = { vertical: "middle", horizontal: "left" };
+          cell.border = { top: { style: "medium" }, left: { style: "medium" }, bottom: { style: "medium" }, right: { style: "medium" } };
+        };
+        if (endRow > startRow) {
+          mergeCols.forEach((col) => { ws.mergeCells(startRow, col, endRow, col); applyMergedBorder(col); });
+        } else {
+          mergeCols.forEach((col) => applyMergedBorder(col));
+        }
+      });
+    }
+    return totalRows;
+  };
+
   const handleExport = async () => {
     const selected = EXPORT_ROLES.filter((r) => checkedRoles[r.k]);
-    if (selected.length === 0) { setToast({ msg: "Pilih minimal 1 role (Admin MC / Admin Area) dulu.", type: "error" }); return; }
+    if (selected.length === 0) { setToast({ msg: "Pilih minimal 1 role dulu.", type: "error" }); return; }
     setExporting(true);
     try {
       const ExcelJS = (await import("exceljs")).default;
       const wb = new ExcelJS.Workbook();
       let sheetCount = 0, rowTotal = 0;
       for (const role of selected) {
+        if (role.shape === "flat") {
+          // Role Level (Partner/Circle/Region) - 1 sheet saja, tanpa
+          // pemecahan per Region (lihat komentar EXPORT_ROLES di atas).
+          const { emailsByCode, displayRows } = await loadFlatRoleData(role);
+          const n = buildFlatSheet(ExcelJS, wb, role.sheetPrefix, role, displayRows, emailsByCode);
+          sheetCount++; rowTotal += n;
+          continue;
+        }
         const { isMc, dseRefMap, emailsByCode, displayRows } = await loadRoleData(role.k);
         // Region diambil LIVE dari data (bukan hardcode) - urut alfabet
         // supaya konsisten & otomatis nambah kalau ada Region baru.
@@ -302,6 +426,56 @@ export default function CombinedEmailExport({ theme }) {
   // ..." - case-insensitive, jadi tetap kebaca walau sheet sempat di-rename
   // sedikit atau breakdown per Region-nya diubah manual). Sheet lain/tidak
   // dikenal dilewati & dilaporkan, tidak bikin proses gagal total.
+  // Upload balik utk role FLAT (Partner/Circle/Region) - SENGAJA cuma
+  // menambah/mengganti email utk kode (MDI/Circle/Region) yang SUDAH ADA
+  // di mapping table-nya (sama aturan konservatif spt MC/Area: typo/tidak
+  // ditemukan -> baris gagal, TIDAK bikin Partner/Circle/Region baru lewat
+  // upload massal ini - itu tetap harus lewat "Tambah" manual di
+  // AdminLevelMapping.jsx).
+  const processFlatSheet = async (role, sheetRowsRaw) => {
+    const { emailsByCode: _unused, displayRows } = await loadFlatRoleData(role);
+    const mappingByKey = new Map();
+    const { data: mappingRows } = await supabase.from(role.mappingTable).select("*");
+    (mappingRows || []).forEach((m) => { if (m[role.codeField]) mappingByKey.set(String(m[role.codeField]).toLowerCase(), m); });
+
+    const header = sheetRowsRaw[0].map((h) => String(h || "").trim().toLowerCase());
+    const codeHeaderLower = role.codeHeader.toLowerCase();
+    const idxCode = header.findIndex((h) => h === codeHeaderLower || h.includes(role.codeField));
+    const idxLabel = header.findIndex((h) => /nama admin|label/.test(h));
+    const idxEmail = header.findIndex((h) => /email/.test(h));
+    if (idxCode === -1 || idxEmail === -1) {
+      return { ok: false, error: `Kolom wajib (${role.codeHeader} & Email) tidak ditemukan.` };
+    }
+
+    let addedCount = 0, skippedCount = 0, notFoundCount = 0, touched = 0;
+    const notFoundSample = [];
+    let lastCode = "";
+    for (let i = 1; i < sheetRowsRaw.length; i++) {
+      const line = sheetRowsRaw[i];
+      const codeCell = String(line[idxCode] || "").trim();
+      if (codeCell) lastCode = codeCell;
+      const codeRaw = codeCell || lastCode;
+      if (!codeRaw) continue;
+      const mapping = mappingByKey.get(codeRaw.toLowerCase());
+      if (!mapping) { notFoundCount++; if (notFoundSample.length < 5) notFoundSample.push(codeRaw); continue; }
+      const labelRaw = idxLabel >= 0 ? String(line[idxLabel] || "").trim() : "";
+      const emailCell = String(line[idxEmail] || "").trim();
+      if (!emailCell) continue;
+      const pieces = splitEmailCell(emailCell);
+      if (!pieces.length) { skippedCount++; continue; }
+      touched++;
+      for (const piece of pieces) {
+        const label = pieces.length > 1 && piece.label ? piece.label.toUpperCase() : (labelRaw || piece.label || null);
+        const { error } = await supabase.from(role.emailsTable)
+          .upsert({ mapping_id: mapping.id, email: piece.email, label, active: true }, { onConflict: "mapping_id,email" })
+          .select();
+        if (error && String(error.code) !== "23505") { skippedCount++; continue; }
+        addedCount++;
+      }
+    }
+    return { ok: true, addedCount, skippedCount, notFoundCount, touched, notFoundSample };
+  };
+
   const processSheet = async (roleKey, sheetRowsRaw) => {
     const isMc = roleKey === "admin_mc";
     const mappingTable = isMc ? "mf_dse_admin_mc_mapping" : "mf_dse_admin_area_mapping";
@@ -410,7 +584,7 @@ export default function CombinedEmailExport({ theme }) {
           doneCount++;
           continue;
         }
-        const res = await processSheet(role.k, rowsRaw);
+        const res = role.shape === "flat" ? await processFlatSheet(role, rowsRaw) : await processSheet(role.k, rowsRaw);
         doneCount++;
         if (!res.ok) {
           sheets.push({ name, status: "failed", role: role.label, error: res.error });
@@ -445,7 +619,7 @@ export default function CombinedEmailExport({ theme }) {
         <FileSpreadsheet size={19} color={t.teal} style={{ flexShrink: 0 }} />
         <div style={{ flex: 1 }}>
           <div style={{ fontSize: 15.5, fontWeight: 800, color: t.hi }}>Export &amp; Upload Gabungan</div>
-          <div style={{ fontSize: 12, color: t.mid, marginTop: 1 }}>Gabungkan Admin MC &amp; Admin Area dalam 1 file Excel, dipecah per Region per sheet.</div>
+          <div style={{ fontSize: 12, color: t.mid, marginTop: 1 }}>Gabungkan Admin MC, Admin Area, Partner Level, Circle &amp; Region Level dalam 1 file Excel (MC/Area dipecah per Region per sheet, 3 role Level jadi 1 sheet masing-masing).</div>
         </div>
         {open ? <ChevronUp size={16} color={t.lo} /> : <ChevronDown size={16} color={t.lo} />}
       </button>
@@ -472,7 +646,7 @@ export default function CombinedEmailExport({ theme }) {
             <input ref={fileRef} type="file" accept=".xlsx,.xls" style={{ display: "none" }} onChange={(e) => handleUploadFile(e.target.files?.[0])} />
           </div>
           <div style={{ fontSize: 11.5, color: t.mid, lineHeight: 1.5 }}>
-            Export akan membuat 1 file Excel berisi beberapa sheet — 1 sheet per Region untuk setiap role yang dicentang. Upload menerima file dengan format yang sama (nama sheet harus diawali &quot;Admin MC&quot; atau &quot;Admin Area&quot;) — baris dengan MC/Branch yang tidak ditemukan akan dilewati, tidak membuat MC/Branch baru.
+            Export akan membuat 1 file Excel berisi beberapa sheet — Admin MC/Admin Area dipecah 1 sheet per Region, sementara Partner Level/Circle/Region Level masing-masing jadi 1 sheet. Upload menerima file dengan format yang sama (nama sheet harus diawali nama role-nya, mis. &quot;Admin MC&quot;, &quot;Partner Level&quot;) — baris dengan kode yang tidak ditemukan akan dilewati, tidak membuat data baru.
           </div>
 
           {/* UPDATE (permintaan user - "buat progress penguploadannya"):
