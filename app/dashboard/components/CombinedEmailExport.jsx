@@ -98,6 +98,51 @@ const EXPORT_ROLES = [
     codeField: "region", codeHeader: "Region", extraField: "circle", extraHeader: "Circle" },
 ];
 
+// Deteksi kolom "kode" (Partner/Circle/Region) + Nama Admin + Email pada 1
+// sheet shape "flat" - DIPAKAI BERSAMA oleh processFlatSheet (upload
+// sungguhan) dan panel pilih-sheet (preview/validasi sebelum upload),
+// supaya hasil deteksinya SELALU konsisten di keduanya (tidak ada celah
+// "di preview kelihatan OK, pas diproses ternyata gagal" atau sebaliknya).
+// FIX (user upload file lama/bikinan sendiri - header kolom kode cuma
+// "Partner Level"/"Region Level", BUKAN "Partner (MDI)"/"Region" seperti
+// export resmi terbaru): dulu cuma match persis role.codeHeader atau
+// substring role.codeField ("mdi"/"circle"/"region") - gagal total utk
+// header "Partner Level" krn tidak match keduanya. Sekarang terima
+// SEMUA variasi label yang masuk akal: codeHeader, sheetPrefix, label,
+// & codeField.
+function detectFlatColumns(role, headerRowRaw) {
+  const header = (headerRowRaw || []).map((h) => String(h || "").trim().toLowerCase());
+  const codeMatchers = [role.codeHeader, role.sheetPrefix, role.label, role.codeField].filter(Boolean).map((s) => s.toLowerCase());
+  const idxCode = header.findIndex((h) => codeMatchers.some((m) => h === m || h.includes(m)));
+  const idxLabel = header.findIndex((h) => /nama admin|label/.test(h));
+  const idxEmail = header.findIndex((h) => /email/.test(h));
+  if (idxCode === -1 || idxEmail === -1) {
+    return { idxCode, idxLabel, idxEmail, error: `Kolom wajib (${role.codeHeader} & Email) tidak ditemukan.` };
+  }
+  return { idxCode, idxLabel, idxEmail, error: null };
+}
+
+// Tebak role yang paling cocok dgn nama 1 sheet - dipakai di panel pilih-
+// sheet saat file baru dipilih, cuma SARAN AWAL (user tetap bisa ganti
+// manual / pilih "Lewati" lewat dropdown, tidak pernah auto-proses tanpa
+// konfirmasi). FIX (permintaan user - "pastikan bisa pilih sheet...
+// karena bisa jadi yang kita upload mengandung sheet untuk level lain,
+// coba perbaiki pengecekannya"): dulu cuma startsWith prefix role persis
+// (gagal utk sheet "Daftar Email Partner Level" krn tidak DIAWALI
+// "Partner Level") - sekarang fallback ke "mengandung" prefix role di
+// mana saja dlm nama sheet, dan kalau ada >1 role yg cocok, menangkan yg
+// prefix-nya paling panjang/spesifik (mis. "Region Level" menang drpd
+// "Circle" andai suatu saat nama sheet memuat keduanya).
+function suggestRoleForSheetName(name) {
+  const lower = String(name || "").trim().toLowerCase();
+  const startsWithMatch = EXPORT_ROLES.find((r) => lower.startsWith(r.sheetPrefix.toLowerCase()));
+  if (startsWithMatch) return startsWithMatch;
+  const contains = EXPORT_ROLES.filter((r) => lower.includes(r.sheetPrefix.toLowerCase()));
+  if (!contains.length) return null;
+  contains.sort((a, b) => b.sheetPrefix.length - a.sheetPrefix.length);
+  return contains[0];
+}
+
 export default function CombinedEmailExport({ theme }) {
   const d = theme === "dark";
   const t = {
@@ -128,6 +173,14 @@ export default function CombinedEmailExport({ theme }) {
   const [uploadProgress, setUploadProgress] = useState(null); // { done, total, label }
   const [uploadResult, setUploadResult] = useState(null); // { grandAdded, grandSkipped, grandNotFound, sheetsSkipped, sheets: [...] }
   const [showSummary, setShowSummary] = useState(false); // modal "Lihat Summary User Management"
+  // UPDATE (permintaan user - "pastikan bisa pilih sheet untuk source data
+  // yang diupload, karena bisa jadi yang kita upload mengandung sheet
+  // untuk level lain atau data lain"): file yg baru dipilih TIDAK langsung
+  // diproses - parse dulu semua sheet-nya, tebak role per sheet (boleh
+  // "Lewati"), tampilkan preview (jumlah baris, status validasi kolom),
+  // baru benar2 upload ke DB setelah user konfirmasi lewat tombol "Proses
+  // Upload Sheet Terpilih" di bawah.
+  const [pendingUpload, setPendingUpload] = useState(null); // { fileName, sheets: [{ name, rowsRaw, roleKey, rowCount }] }
   const fileRef = useRef(null);
 
   const toggleRole = (k) => setCheckedRoles((prev) => ({ ...prev, [k]: !prev[k] }));
@@ -303,7 +356,7 @@ export default function CombinedEmailExport({ theme }) {
     const mergeCols = role.extraHeader ? [1, 2] : [1];
     const lastCol = head.length;
     const goldFromCol = lastCol - 2; // kolom "#" ke atas pakai gold, sisanya merah
-    const MAX_SLOTS = 4;
+    const MAX_SLOTS = 10; // permintaan user - 1 partner bisa sampai 7 admin, siapkan slot lebih
 
     const blocks = [];
     rows.forEach((r) => {
@@ -438,14 +491,8 @@ export default function CombinedEmailExport({ theme }) {
     const { data: mappingRows } = await supabase.from(role.mappingTable).select("*");
     (mappingRows || []).forEach((m) => { if (m[role.codeField]) mappingByKey.set(String(m[role.codeField]).toLowerCase(), m); });
 
-    const header = sheetRowsRaw[0].map((h) => String(h || "").trim().toLowerCase());
-    const codeHeaderLower = role.codeHeader.toLowerCase();
-    const idxCode = header.findIndex((h) => h === codeHeaderLower || h.includes(role.codeField));
-    const idxLabel = header.findIndex((h) => /nama admin|label/.test(h));
-    const idxEmail = header.findIndex((h) => /email/.test(h));
-    if (idxCode === -1 || idxEmail === -1) {
-      return { ok: false, error: `Kolom wajib (${role.codeHeader} & Email) tidak ditemukan.` };
-    }
+    const { idxCode, idxLabel, idxEmail, error } = detectFlatColumns(role, sheetRowsRaw[0]);
+    if (error) return { ok: false, error };
 
     let addedCount = 0, skippedCount = 0, notFoundCount = 0, touched = 0;
     const notFoundSample = [];
@@ -552,47 +599,89 @@ export default function CombinedEmailExport({ theme }) {
     return { ok: true, addedCount, skippedCount, notFoundCount, touched, notFoundSample };
   };
 
-  const handleUploadFile = async (file) => {
+  // TAHAP 1: file baru dipilih - cuma PARSE & TEBAK role per sheet,
+  // BELUM menyentuh database sama sekali. Validasi kolom (detectFlatColumns
+  // utk shape "flat"; utk shape mc/area pakai regex yg sama dgn
+  // processSheet) dijalankan di sini juga supaya kelihatan di preview
+  // SEBELUM user klik proses - bukan baru ketahuan gagal sesudah upload.
+  const handleFileSelected = async (file) => {
     if (!file) return;
-    setImporting(true);
     setUploadResult(null);
     try {
       const buf = await file.arrayBuffer();
       const wb = XLSX.read(buf, { type: "array" });
       if (!wb.SheetNames.length) throw new Error("File kosong.");
 
-      const totalSheets = wb.SheetNames.length;
-      setUploadProgress({ done: 0, total: totalSheets, label: "Membaca file…" });
-
-      const sheets = []; // ringkasan per sheet, dipakai utk panel hasil
-      let grandAdded = 0, grandSkipped = 0, grandNotFound = 0, sheetsSkipped = 0;
-      let doneCount = 0;
-      for (const name of wb.SheetNames) {
-        setUploadProgress({ done: doneCount, total: totalSheets, label: `Memproses "${name}"…` });
-        const lower = name.toLowerCase();
-        const role = EXPORT_ROLES.find((r) => lower.startsWith(r.sheetPrefix.toLowerCase()));
-        if (!role) {
-          sheetsSkipped++;
-          sheets.push({ name, status: "unrecognized" });
-          doneCount++;
-          continue;
-        }
+      const sheets = wb.SheetNames.map((name) => {
         const ws = wb.Sheets[name];
         const rowsRaw = XLSX.utils.sheet_to_json(ws, { header: 1, defval: "" });
-        if (!rowsRaw.length) {
-          sheets.push({ name, status: "empty", role: role.label });
+        const suggested = suggestRoleForSheetName(name);
+        const rowCount = Math.max(rowsRaw.length - 1, 0);
+        let headerCheck = null;
+        if (suggested && rowsRaw.length) {
+          headerCheck = suggested.shape === "flat"
+            ? detectFlatColumns(suggested, rowsRaw[0])
+            : (() => {
+                const header = rowsRaw[0].map((h) => String(h || "").trim().toLowerCase());
+                const isMc = suggested.k === "admin_mc";
+                const idxCode = isMc ? header.findIndex((h) => /micro ?cluster|^mc$|district/.test(h)) : header.findIndex((h) => /^branch$|area/.test(h));
+                const idxEmail = header.findIndex((h) => /email/.test(h));
+                return (idxCode === -1 || idxEmail === -1) ? { error: `Kolom wajib (${isMc ? "District/MC" : "Branch/Area"} & Email) tidak ditemukan.` } : { error: null };
+              })();
+        }
+        return {
+          name, rowsRaw, rowCount,
+          roleKey: !rowCount ? "" : (suggested && (!headerCheck || !headerCheck.error) ? suggested.k : ""),
+          headerWarning: suggested && headerCheck?.error ? headerCheck.error : null,
+        };
+      });
+      setPendingUpload({ fileName: file.name, sheets });
+    } catch (e) {
+      setToast({ msg: e.message || "Gagal membaca file.", type: "error" });
+    } finally {
+      if (fileRef.current) fileRef.current.value = "";
+    }
+  };
+
+  // TAHAP 2: user sudah konfirmasi sheet mana diproses ke role apa (lewat
+  // dropdown di panel preview) - baru di sini DB benar2 disentuh, PERSIS
+  // sheet & role yang dipilih user (bukan tebakan otomatis lagi).
+  const handleProcessSelectedSheets = async () => {
+    if (!pendingUpload) return;
+    const toProcess = pendingUpload.sheets.filter((s) => s.roleKey);
+    if (!toProcess.length) { setToast({ msg: "Pilih minimal 1 sheet & role sebelum memproses.", type: "error" }); return; }
+    setImporting(true);
+    setUploadResult(null);
+    try {
+      const totalSheets = pendingUpload.sheets.length;
+      setUploadProgress({ done: 0, total: totalSheets, label: "Memulai…" });
+
+      const sheets = [];
+      let grandAdded = 0, grandSkipped = 0, grandNotFound = 0, sheetsSkipped = 0;
+      let doneCount = 0;
+      for (const sh of pendingUpload.sheets) {
+        if (!sh.roleKey) {
+          sheetsSkipped++;
+          sheets.push({ name: sh.name, status: "unrecognized" });
           doneCount++;
           continue;
         }
-        const res = role.shape === "flat" ? await processFlatSheet(role, rowsRaw) : await processSheet(role.k, rowsRaw);
+        const role = EXPORT_ROLES.find((r) => r.k === sh.roleKey);
+        setUploadProgress({ done: doneCount, total: totalSheets, label: `Memproses "${sh.name}"…` });
+        if (!sh.rowsRaw.length) {
+          sheets.push({ name: sh.name, status: "empty", role: role.label });
+          doneCount++;
+          continue;
+        }
+        const res = role.shape === "flat" ? await processFlatSheet(role, sh.rowsRaw) : await processSheet(role.k, sh.rowsRaw);
         doneCount++;
         if (!res.ok) {
-          sheets.push({ name, status: "failed", role: role.label, error: res.error });
+          sheets.push({ name: sh.name, status: "failed", role: role.label, error: res.error });
           continue;
         }
         grandAdded += res.addedCount; grandSkipped += res.skippedCount; grandNotFound += res.notFoundCount;
         sheets.push({
-          name, status: "done", role: role.label,
+          name: sh.name, status: "done", role: role.label,
           added: res.addedCount, touched: res.touched, skipped: res.skippedCount,
           notFound: res.notFoundCount, notFoundSample: res.notFoundSample,
         });
@@ -603,12 +692,12 @@ export default function CombinedEmailExport({ theme }) {
         msg: `Upload selesai — ${grandAdded} email ditambahkan${grandNotFound ? `, ${grandNotFound} baris gagal (MC/Area tidak ditemukan)` : ""}${grandSkipped ? `, ${grandSkipped} baris dilewati` : ""}. Lihat rincian di bawah.`,
         type: grandNotFound ? "warn" : "ok",
       });
+      setPendingUpload(null);
     } catch (e) {
       setToast({ msg: e.message || "Gagal mengupload file.", type: "error" });
     } finally {
       setImporting(false);
       setUploadProgress(null);
-      if (fileRef.current) fileRef.current.value = "";
     }
   };
 
@@ -643,11 +732,86 @@ export default function CombinedEmailExport({ theme }) {
             <button onClick={() => setShowSummary(true)} style={{ display: "flex", alignItems: "center", gap: 7, height: 38, padding: "0 14px", borderRadius: 9, border: `1px solid ${t.teal}`, background: t.tealBg, color: t.teal, fontSize: 12.5, fontWeight: 700, cursor: "pointer" }}>
               <BarChart3 size={14} /> Lihat Summary User Management
             </button>
-            <input ref={fileRef} type="file" accept=".xlsx,.xls" style={{ display: "none" }} onChange={(e) => handleUploadFile(e.target.files?.[0])} />
+            <input ref={fileRef} type="file" accept=".xlsx,.xls" style={{ display: "none" }} onChange={(e) => handleFileSelected(e.target.files?.[0])} />
           </div>
           <div style={{ fontSize: 11.5, color: t.mid, lineHeight: 1.5 }}>
-            Export akan membuat 1 file Excel berisi beberapa sheet — Admin MC/Admin Area dipecah 1 sheet per Region, sementara Partner Level/Circle/Region Level masing-masing jadi 1 sheet. Upload menerima file dengan format yang sama (nama sheet harus diawali nama role-nya, mis. &quot;Admin MC&quot;, &quot;Partner Level&quot;) — baris dengan kode yang tidak ditemukan akan dilewati, tidak membuat data baru.
+            Export akan membuat 1 file Excel berisi beberapa sheet — Admin MC/Admin Area dipecah 1 sheet per Region, sementara Partner Level/Circle/Region Level masing-masing jadi 1 sheet. Upload menerima file apa pun (boleh berisi sheet lain/level lain) — sebelum diproses akan muncul panel utk pilih sheet mana diupload ke role mana, baris dengan kode yang tidak ditemukan akan dilewati dan tidak membuat data baru.
           </div>
+
+          {/* BARU (permintaan user - "pastikan bisa pilih sheet untuk
+              source data yang diupload ya, karena bisa jadi yang kita
+              upload mengandung sheet untuk level lain, atau data lain,
+              coba perbaiki pengecekannya agar tetap aman"): panel
+              konfirmasi SEBELUM database disentuh - tiap sheet di file yg
+              baru dipilih ditampilkan dgn dropdown pilih role tujuannya
+              (default = tebakan otomatis dari nama sheet, bisa diganti
+              manual atau "Lewati sheet ini"), plus validasi kolom wajib
+              (muncul peringatan merah kalau role yg dipilih ternyata
+              kolomnya tidak ketemu di sheet itu - ketahuan SEBELUM upload,
+              bukan sesudah). Tidak ada baris yg diproses ke DB sampai user
+              klik "Proses Upload Sheet Terpilih" di bawah. */}
+          {pendingUpload && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 10, padding: 14, borderRadius: 12, background: t.sub, border: `1px solid ${t.teal}` }}>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
+                <div style={{ fontSize: 12.5, fontWeight: 800, color: t.hi, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>Pilih sheet &amp; role — {pendingUpload.fileName}</div>
+                <button onClick={() => setPendingUpload(null)} style={{ display: "flex", alignItems: "center", gap: 4, background: "none", border: "none", cursor: "pointer", color: t.mid, fontSize: 11.5, fontWeight: 700 }}>
+                  <X size={13} /> Batal
+                </button>
+              </div>
+              <div style={{ fontSize: 11, color: t.mid, lineHeight: 1.5 }}>
+                File ini berisi {pendingUpload.sheets.length} sheet. Tentukan sheet mana yang mau diupload dan jadi role apa — sheet yang tidak relevan (level lain/data lain) biarkan di &quot;Lewati sheet ini&quot; supaya tidak ikut diproses.
+              </div>
+              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                {pendingUpload.sheets.map((sh, i) => {
+                  const chosenRole = EXPORT_ROLES.find((r) => r.k === sh.roleKey);
+                  const warn = sh.roleKey && sh.headerWarning;
+                  return (
+                    <div key={i} style={{ display: "flex", alignItems: "center", gap: 10, padding: "9px 10px", borderRadius: 9, background: t.card, border: `1px solid ${warn ? t.red : t.inputBd}`, flexWrap: "wrap" }}>
+                      <div style={{ flex: "1 1 160px", minWidth: 0 }}>
+                        <div style={{ fontSize: 12, fontWeight: 700, color: t.hi, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{sh.name}</div>
+                        <div style={{ fontSize: 10.5, color: t.mid, marginTop: 1 }}>{sh.rowCount} baris data{warn ? ` · ${sh.headerWarning}` : ""}</div>
+                      </div>
+                      <select
+                        value={sh.roleKey}
+                        onChange={(e) => {
+                          const roleKey = e.target.value;
+                          setPendingUpload((prev) => {
+                            if (!prev) return prev;
+                            const nextSheets = prev.sheets.map((s, idx) => {
+                              if (idx !== i) return s;
+                              const role = EXPORT_ROLES.find((r) => r.k === roleKey);
+                              const check = role
+                                ? (role.shape === "flat" ? detectFlatColumns(role, s.rowsRaw[0] || []) : (() => {
+                                    const header = (s.rowsRaw[0] || []).map((h) => String(h || "").trim().toLowerCase());
+                                    const isMc = role.k === "admin_mc";
+                                    const idxCode = isMc ? header.findIndex((h) => /micro ?cluster|^mc$|district/.test(h)) : header.findIndex((h) => /^branch$|area/.test(h));
+                                    const idxEmail = header.findIndex((h) => /email/.test(h));
+                                    return (idxCode === -1 || idxEmail === -1) ? { error: `Kolom wajib (${isMc ? "District/MC" : "Branch/Area"} & Email) tidak ditemukan.` } : { error: null };
+                                  })())
+                                : { error: null };
+                              return { ...s, roleKey, headerWarning: check.error };
+                            });
+                            return { ...prev, sheets: nextSheets };
+                          });
+                        }}
+                        style={{ height: 32, padding: "0 8px", borderRadius: 7, border: `1px solid ${t.inputBd}`, background: t.sub, color: t.hi, fontSize: 11.5, fontWeight: 600, flexShrink: 0 }}
+                      >
+                        <option value="">— Lewati sheet ini —</option>
+                        {EXPORT_ROLES.map((r) => (
+                          <option key={r.k} value={r.k}>{r.label}</option>
+                        ))}
+                      </select>
+                      {sh.roleKey && !warn && <Check size={15} color={t.teal} style={{ flexShrink: 0 }} />}
+                      {warn && <AlertTriangle size={15} color={t.red} style={{ flexShrink: 0 }} />}
+                    </div>
+                  );
+                })}
+              </div>
+              <button onClick={handleProcessSelectedSheets} disabled={importing || !pendingUpload.sheets.some((s) => s.roleKey)} style={{ alignSelf: "flex-start", display: "flex", alignItems: "center", gap: 7, height: 36, padding: "0 14px", borderRadius: 9, border: "none", background: t.teal, color: "#fff", fontSize: 12.5, fontWeight: 700, cursor: importing ? "default" : "pointer", opacity: (importing || !pendingUpload.sheets.some((s) => s.roleKey)) ? 0.5 : 1 }}>
+                {importing ? <Loader2 size={14} className="spin" /> : <Upload size={14} />} Proses Upload Sheet Terpilih
+              </button>
+            </div>
+          )}
 
           {/* UPDATE (permintaan user - "buat progress penguploadannya"):
               progress bar LIVE per-sheet, tampil selama handleUploadFile
@@ -697,14 +861,15 @@ export default function CombinedEmailExport({ theme }) {
                   const bg = sh.status === "done" ? (sh.notFound ? t.amberBg : t.tealBg) : sh.status === "empty" ? t.inputBd : t.redBg;
                   let detail;
                   if (sh.status === "done") {
-                    const parts = [`${sh.added} email pada ${sh.touched} ${sh.role === "Admin MC" ? "MC" : "Area"}`];
+                    const unitLabel = sh.role === "Admin MC" ? "MC" : sh.role === "Admin Area" ? "Area" : sh.role === "Partner Level" ? "Partner" : sh.role === "Circle" ? "Circle" : sh.role === "Region Level" ? "Region" : sh.role;
+                    const parts = [`${sh.added} email pada ${sh.touched} ${unitLabel}`];
                     if (sh.skipped) parts.push(`${sh.skipped} dilewati`);
                     if (sh.notFound) parts.push(`${sh.notFound} tidak ditemukan${sh.notFoundSample?.length ? ` (${sh.notFoundSample.join(", ")}${sh.notFound > sh.notFoundSample.length ? ", ..." : ""})` : ""}`);
                     detail = parts.join(" · ");
                   } else if (sh.status === "empty") {
                     detail = "Sheet kosong, dilewati.";
                   } else if (sh.status === "unrecognized") {
-                    detail = `Nama sheet tidak dikenali (harus diawali "Admin MC" atau "Admin Area").`;
+                    detail = `Sheet dilewati (tidak dipilih role-nya).`;
                   } else {
                     detail = sh.error;
                   }

@@ -18,7 +18,7 @@
 // Qty & Total (Rp) tetap terpisah, tidak dikalikan (klarifikasi user
 // sebelumnya). Katalog item tetap sama (PENGELUARAN_CATALOG di bawah),
 // hanya SUMBER DATA & KEY PENYIMPANANNYA yang berubah.
-import { useEffect, useMemo, useState, useCallback, useRef } from "react";
+import { useEffect, useMemo, useState, useCallback, useRef, Fragment } from "react";
 import { ArrowDownLeft, ArrowLeft, ArrowRight, Building2, ChevronDown, Coins, FileText, Globe2, GripVertical, Info, MapPin, Megaphone, MoreVertical, Save, Settings2, Users, X } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import { createPortal } from "react-dom";
@@ -26,6 +26,7 @@ import supabase from "../../../lib/supabase";
 import {
   FONT, mk, V2Styles, NumInput, Card, Body, SecLabel, TH, FormHeader, Stepper, SecHero,
   SubtotalBanner, SumRow, FooterBar, LoadingBlock, toMonthInt, toYearInt, numOrZero, fmtIDR,
+  SaveSuccessPopup,
 } from "./PNL_V2Shared";
 import PNL_DepoManager from "./PNL_DepoManager";
 import { hasRole, hasAnyRole } from "./DSE_ProdAR";
@@ -98,8 +99,18 @@ function SdmLevelMenuButton({ currentLevel, onPick, t }) {
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState(null);
   const btnRef = useRef(null);
+  // BARU (permintaan user - "buat agar tidak harus hover terlalu lama
+  // buat dia dengan popup langsung saja"): dulu cuma pakai atribut
+  // `title` bawaan browser utk tooltip "Pindahkan level" - browser
+  // nunda ~1-1.5 detik sebelum tooltip itu muncul, kerasa lambat. Diganti
+  // tooltip custom sendiri (lewat portal, sama persis pola dropdown-nya
+  // di bawah) yang muncul LANGSUNG begitu kursor masuk ke tombol, tanpa
+  // delay bawaan browser.
+  const [hoverTip, setHoverTip] = useState(false);
+  const [hoverPos, setHoverPos] = useState(null);
 
   const openMenu = () => {
+    setHoverTip(false);
     const r = btnRef.current?.getBoundingClientRect();
     if (r) {
       const left = Math.min(r.left, window.innerWidth - SDM_MENU_W - 10);
@@ -107,6 +118,13 @@ function SdmLevelMenuButton({ currentLevel, onPick, t }) {
       setPos({ top: Math.max(10, top), left: Math.max(10, left) });
     }
     setOpen(true);
+  };
+
+  const showTooltip = () => {
+    if (open) return;
+    const r = btnRef.current?.getBoundingClientRect();
+    if (r) setHoverPos({ top: r.bottom + 6, left: r.left + r.width / 2 });
+    setHoverTip(true);
   };
 
   useEffect(() => {
@@ -126,11 +144,19 @@ function SdmLevelMenuButton({ currentLevel, onPick, t }) {
         ref={btnRef}
         type="button"
         onClick={() => (open ? setOpen(false) : openMenu())}
-        title="Pindahkan level"
+        onMouseEnter={showTooltip}
+        onMouseLeave={() => setHoverTip(false)}
+        aria-label="Pindahkan level"
         style={{ width: 22, height: 22, padding: 0, display: "inline-flex", alignItems: "center", justifyContent: "center", borderRadius: 6, border: `1px solid ${open ? t.blueBd : "transparent"}`, background: open ? t.blueBg : "transparent", color: t.mid, cursor: "pointer" }}
       >
         <MoreVertical size={13} />
       </button>
+      {hoverTip && !open && hoverPos && typeof document !== "undefined" && createPortal(
+        <div style={{ position: "fixed", top: hoverPos.top, left: hoverPos.left, transform: "translateX(-50%)", zIndex: 9001, background: "#1A1A1D", color: "#fff", fontSize: 11, fontWeight: 600, padding: "5px 9px", borderRadius: 6, whiteSpace: "nowrap", pointerEvents: "none", boxShadow: "0 6px 18px rgba(0,0,0,0.3)" }}>
+          Klik utk pindahkan level — atau drag ke level yang sesuai
+        </div>,
+        document.body,
+      )}
       {open && pos && typeof document !== "undefined" && createPortal(
         <>
           <div onClick={() => setOpen(false)} style={{ position: "fixed", inset: 0, zIndex: 9000 }} />
@@ -349,6 +375,80 @@ function MultiEntityItemTable({ items, entities, valuesByEntity, onChange, readO
   );
 }
 
+// BARU (permintaan user - "untuk level mc itu buatnya dalam bentuk
+// tabel saja sepertinya lebih mudah jadi ada kolom mc mc nya, namun buat
+// sangat rapi dan bagus untuk UI nya"): khusus level District (MC),
+// MultiEntityItemTable (kartu per-MC, lihat komentar di atasnya) diganti
+// tabel SUNGGUHAN dgn 1 MC = 1 pasang kolom Qty+Total di header (mirip
+// EntityColumnTable yg sudah dipakai OPEX/Marketing Cost) - row pertama
+// nama MC (+ nama Depo kecil di bawahnya), row kedua label Qty/Total.
+// TETAP aman dari bug lama "tidak bisa discroll kiri-kanan" (lihat
+// komentar MultiEntityItemTable) krn tetap dibungkus overflowX:"auto"
+// PERSIS pola EntityColumnTable yg sudah terbukti jalan. Kolom "Sub-
+// Kategori" di kiri dibuat sticky supaya nama item tetap kelihatan
+// walau tabel di-scroll ke kanan - District-nya bisa banyak.
+function McSdmTable({ items, entities, valuesByEntity, onChange, readOnly, draggable, onItemDragStart, movingLevelId, onMoveLevel, levelOfItem, emptyLabel, t }) {
+  if (entities.length === 0) {
+    return <div style={{ fontSize: 12.5, color: t.lo, padding: "10px 2px" }}>{emptyLabel || "Belum ada entitas."}</div>;
+  }
+  const stickyColStyle = { position: "sticky", left: 0, zIndex: 2, background: t.card, boxShadow: `2px 0 6px -2px rgba(0,0,0,0.12)` };
+  return (
+    <div style={{ overflowX: "auto", borderRadius: 10, border: `1px solid ${t.line}` }}>
+      <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12.5, minWidth: 220 + entities.length * 168 }}>
+        <thead>
+          <tr style={{ borderBottom: `1px solid ${t.lineH}` }}>
+            <th rowSpan={2} className="v2sticky-col" style={{ ...stickyColStyle, padding: "9px 10px", textAlign: "left", fontSize: 10.5, fontWeight: 800, color: t.mid, textTransform: "uppercase", letterSpacing: 0.3, borderBottom: `1px solid ${t.line}`, minWidth: 200 }}>Sub-Kategori</th>
+            {entities.map((en) => (
+              <th key={en.key} colSpan={2} style={{ padding: "8px 10px 4px", textAlign: "center", borderLeft: `2px solid ${t.line}`, background: t.sub }}>
+                <div style={{ fontSize: 11.5, fontWeight: 800, color: t.hi, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", maxWidth: 160, margin: "0 auto" }} title={en.label}>{en.label}</div>
+                {en.sublabel && <div style={{ fontSize: 9.5, fontWeight: 600, color: t.lo, marginTop: 1, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", maxWidth: 160, margin: "1px auto 0" }} title={en.sublabel}>Depo: {en.sublabel}</div>}
+              </th>
+            ))}
+          </tr>
+          <tr style={{ borderBottom: `1px solid ${t.line}` }}>
+            {entities.map((en) => (
+              <Fragment key={en.key}>
+                <th style={{ padding: "4px 6px 8px", textAlign: "center", fontSize: 10, fontWeight: 700, color: t.lo, borderLeft: `2px solid ${t.line}`, background: t.sub, width: 64 }}>Qty</th>
+                <th style={{ padding: "4px 6px 8px", textAlign: "center", fontSize: 10, fontWeight: 700, color: t.lo, background: t.sub, width: 110 }}>Total (Rp)</th>
+              </Fragment>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          <AnimatePresence initial={false}>
+            {items.map((it) => (
+              <motion.tr key={it.id} className="v2row"
+                initial={{ opacity: 0, y: -8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: 8 }} transition={{ duration: 0.22, ease: "easeOut" }}
+                draggable={!!draggable && movingLevelId !== it.id}
+                onDragStart={draggable ? (e) => onItemDragStart(e, it.id) : undefined}
+                style={{ borderBottom: `1px solid ${t.lineH}`, cursor: draggable ? (movingLevelId === it.id ? "wait" : "grab") : "default", opacity: movingLevelId === it.id ? 0.55 : 1 }}
+              >
+                <td className="v2sticky-col" style={{ ...stickyColStyle, padding: "8px 10px", verticalAlign: "middle" }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 7, flexWrap: "nowrap" }}>
+                    {draggable && <GripVertical size={14} color={t.lo} style={{ flexShrink: 0 }} />}
+                    <div style={{ fontWeight: 700, color: t.hi, fontSize: 12.5, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{it.item}</div>
+                    {draggable && onMoveLevel && <SdmLevelMenuButton currentLevel={levelOfItem?.(it.id)} onPick={(lvl) => onMoveLevel(it.id, lvl)} t={t} />}
+                  </div>
+                </td>
+                {entities.map((en) => (
+                  <Fragment key={en.key}>
+                    <td style={{ padding: "7px 6px", width: 64, verticalAlign: "middle", borderLeft: `2px solid ${t.lineH}` }}>
+                      <NumInput numericValue={valuesByEntity[en.key]?.[it.id]?.qty} readOnly={readOnly} center onChange={(v) => onChange(en.key, it.id, "qty", v)} />
+                    </td>
+                    <td style={{ padding: "7px 6px", width: 110, verticalAlign: "middle" }}>
+                      <NumInput numericValue={valuesByEntity[en.key]?.[it.id]?.total} readOnly={readOnly} onChange={(v) => onChange(en.key, it.id, "total", v)} />
+                    </td>
+                  </Fragment>
+                ))}
+              </motion.tr>
+            ))}
+          </AnimatePresence>
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
 // BARU: banner ringkas "Nama Depo + District di bawahnya" - ditaruh di
 // atas tiap bagian yg datanya terikat ke 1 Depo aktif (OPEX/Cost of
 // Money/SDM level Depo), supaya konteks selalu kelihatan tanpa scroll.
@@ -544,6 +644,7 @@ export default function PNL_FormPengeluaranV2({ theme, profile, activeContext, c
 
   const [step, setStep] = useState(1);
   const [saving, setSaving] = useState(false);
+  const [savedPopup, setSavedPopup] = useState(false); // permintaan user - popup animasi tiap kali Simpan berhasil
 
   // BARU (permintaan user - "tiap jabatan SDM levelnya beda: BM per
   // Area, TSS/SPV per MC, GM per Region, Finance Manager & HRD per
@@ -1021,6 +1122,7 @@ export default function PNL_FormPengeluaranV2({ theme, profile, activeContext, c
       const { error } = await supabase.from("pnl_pengeluaran_depo_v2").upsert(rows, { onConflict: "depo_id,month,year" });
       if (error) throw error;
       setDepoAllDirty(false); setIsFormDirty?.(false);
+      setSavedPopup(true); setTimeout(() => setSavedPopup(false), 1800);
     } catch (e) {
       alert(e.message || "Gagal menyimpan OPEX/SDM (Depo).");
     } finally {
@@ -1048,6 +1150,7 @@ export default function PNL_FormPengeluaranV2({ theme, profile, activeContext, c
       const { error } = await supabase.from("pnl_pengeluaran_mc_v2").upsert(rows, { onConflict: "mc,month,year" });
       if (error) throw error;
       setMcAllDirty(false); setIsFormDirty?.(false);
+      setSavedPopup(true); setTimeout(() => setSavedPopup(false), 1800);
     } catch (e) {
       alert(e.message || "Gagal menyimpan SDM (District/MC).");
     } finally {
@@ -1076,6 +1179,7 @@ export default function PNL_FormPengeluaranV2({ theme, profile, activeContext, c
       const { error } = await supabase.from("pnl_pengeluaran_area_v2").upsert(rows, { onConflict: "partner_name,branch,month,year" });
       if (error) throw error;
       setAreaAllDirty(false); setIsFormDirty?.(false);
+      setSavedPopup(true); setTimeout(() => setSavedPopup(false), 1800);
     } catch (e) {
       alert(e.message || "Gagal menyimpan SDM (Area).");
     } finally {
@@ -1098,6 +1202,7 @@ export default function PNL_FormPengeluaranV2({ theme, profile, activeContext, c
       const { error } = await supabase.from("pnl_pengeluaran_region_v2").upsert(rows, { onConflict: "partner_name,region,month,year" });
       if (error) throw error;
       setRegionAllDirty(false); setIsFormDirty?.(false);
+      setSavedPopup(true); setTimeout(() => setSavedPopup(false), 1800);
     } catch (e) {
       alert(e.message || "Gagal menyimpan SDM (Region).");
     } finally {
@@ -1119,6 +1224,7 @@ export default function PNL_FormPengeluaranV2({ theme, profile, activeContext, c
       const { error } = await supabase.from("pnl_pengeluaran_partner_v2").upsert(payload, { onConflict: "partner_name,month,year" });
       if (error) throw error;
       setPartnerDirty(false); setIsFormDirty?.(false);
+      setSavedPopup(true); setTimeout(() => setSavedPopup(false), 1800);
     } catch (e) {
       alert(e.message || "Gagal menyimpan SDM (Partner).");
     } finally {
@@ -1254,7 +1360,7 @@ export default function PNL_FormPengeluaranV2({ theme, profile, activeContext, c
     } else if (lvl === "area") {
       table = <MultiEntityItemTable items={items} entities={sdmAreasFiltered.map((a) => ({ key: a, label: a }))} valuesByEntity={areaAllValues} onChange={setAreaAllItemValue} readOnly={sdmRowReadOnly(lvl)} emptyLabel="Belum ada Area." {...dndCommon} />;
     } else if (lvl === "mc") {
-      table = <MultiEntityItemTable items={items} entities={sdmMcsFiltered.map((mc) => ({ key: mc, label: mc, sublabel: depoNameOfMc[mc] }))} valuesByEntity={mcAllValues} onChange={setMcAllItemValue} readOnly={sdmRowReadOnly(lvl)} emptyLabel="Belum ada District." {...dndCommon} />;
+      table = <McSdmTable items={items} entities={sdmMcsFiltered.map((mc) => ({ key: mc, label: mc, sublabel: depoNameOfMc[mc] }))} valuesByEntity={mcAllValues} onChange={setMcAllItemValue} readOnly={sdmRowReadOnly(lvl)} emptyLabel="Belum ada District." {...dndCommon} />;
     } else {
       table = <MultiEntityItemTable items={items} entities={sdmDeposFiltered.map((dp) => ({ key: dp.id, label: dp.depo_name }))} valuesByEntity={depoAllValues} onChange={setDepoAllItemValue} readOnly={sdmRowReadOnly(lvl)} emptyLabel="Belum ada Depo." {...dndCommon} />;
     }
@@ -1284,6 +1390,7 @@ export default function PNL_FormPengeluaranV2({ theme, profile, activeContext, c
 
   return (
     <div style={{ width: "100%", margin: "0 auto", paddingBottom: 80, fontFamily: FONT, WebkitFontSmoothing: "antialiased", color: t.hi }}>
+      <SaveSuccessPopup show={savedPopup} />
       <V2Styles d={d} t={t} />
       {/* FIX (permintaan user - "pindahkan ini di atas stepper"): picker
           scope (Depo utk OPEX/SDM; Depo + District (MC) utk Marketing

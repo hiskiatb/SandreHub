@@ -3,6 +3,7 @@ import { useState, useEffect, useRef, Suspense } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import supabase from "../../../lib/supabase";
 import { HubLogo } from "../../../components/HubLogo";
+import { LoginSuccessOverlay } from "../../../components/LoginSuccessOverlay";
 import { PwaInstallBanner } from "../../../components/PwaInstallBanner";
 import { Mail, Lock, KeyRound, Eye, EyeOff, Loader2, AlertCircle, Sun, Moon, ArrowLeft, ArrowRight, CheckCircle2, UserRound, ChevronRight, ShieldCheck } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
@@ -35,6 +36,7 @@ function SandraLoginInner() {
   const searchParams = useSearchParams();
   const [d, setD]    = useState(false);
   const [stage, setStage] = useState("email");   // email | password | otp
+  const [loginSuccess, setLoginSuccess] = useState(false); // animasi sukses pas OTP cocok, sebelum redirect
   const [form,     setForm]     = useState({ email: "", password: "" });
   const [errors,   setErrors]   = useState([]);
   const [errMsg,   setErrMsg]   = useState("");
@@ -209,7 +211,12 @@ function SandraLoginInner() {
       try { await supabase.rpc("mf_dse_admin_circle_login_apply", { p_email: email }); } catch { /* best-effort */ }
       try { await supabase.rpc("mf_dse_admin_region_login_apply", { p_email: email }); } catch { /* best-effort */ }
       router.refresh();
-      router.push("/dashboard");
+      // Tampilkan animasi sukses dulu (permintaan user - "saat otp cocok
+      // dan berhasil masuk buat animasi yang sangat bagus"), baru redirect
+      // sesudah animasinya sempat kelihatan utuh.
+      try { sessionStorage.setItem("sandra_skip_dashboard_loading", "1"); } catch { /* aman diabaikan */ }
+      setLoginSuccess(true);
+      setTimeout(() => { router.push("/dashboard"); }, 1450);
     } catch (e) { console.error("[handleVerifyOtp]", e); setErrMsg("Terjadi gangguan pada sistem: " + (e?.message || e)); }
     finally { setLoading(false); }
   };
@@ -327,7 +334,8 @@ function SandraLoginInner() {
       </button>
 
       <motion.div initial={{ opacity:0, y:16 }} animate={{ opacity:1, y:0 }} transition={{ duration:0.42 }} style={{ width:"100%", maxWidth:400, position:"relative", zIndex:1 }}>
-        <div style={{ background:t.card, border:`1px solid ${t.line}`, borderRadius:18, boxShadow:t.card$, overflow:"hidden" }}>
+        <div style={{ position:"relative", background:t.card, border:`1px solid ${t.line}`, borderRadius:18, boxShadow:t.card$, overflow:"hidden" }}>
+          <LoginSuccessOverlay show={loginSuccess} dark={d} subtitle={detected?.role ? `Masuk sebagai ${ROLE_LABEL[detected.role] || detected.role}` : undefined} />
           <div style={{ height:3, background:`linear-gradient(90deg,${RED},${MAGA})` }} />
           <div style={{ padding:"28px 28px 24px" }}>
 

@@ -5584,14 +5584,20 @@ export function getCategoryOptionsForRole(role) {
   // harusnya TIDAK dapat tab "hoa" (sama seperti admin_partner_mdi).
   if (role === "admin_partner_mdi" || role === "finance_mpx" || role === "admin_mc") return CATEGORY_OPTIONS.filter((o) => o.k !== "hoa" && o.k !== "control-center");
   // ROLE BARU (permintaan user - "Partner Level, Circle, Region Level...
-  // view levelnya akan berbeda, sesuai dengan levelnya"): 3 role baru ini
-  // CUMA dapat tab "dse" (Prod & AR, read-only - lihat dseEditLocked di
-  // komponen utama) - TIDAK dapat tab "dso"/"hoa" krn kedua tab itu
-  // konsepnya per-District/per-Area (bukan per-Partner/Circle/Region) &
-  // ArDsoHoaPanel selalu <ArPiutangInput readOnly={false}/> (akan gagal
-  // kena RLS kalau role read-only ini coba edit) - drpd expose tombol
-  // edit yg bakal error, tab ini disembunyikan saja utk role ini.
-  if (role === "admin_partner" || role === "admin_circle" || role === "admin_region") return CATEGORY_OPTIONS.filter((o) => o.k === "dse");
+  // view levelnya akan berbeda, sesuai dengan levelnya"): awalnya 3 role
+  // baru ini cuma dapat tab "dse" (Prod & AR) - "dso"/"hoa" disembunyikan
+  // krn ArDsoHoaPanel selalu <ArPiutangInput readOnly={false}/> & RLS
+  // insert/update dso_piutang_items/hoa_piutang_items/dso_dsp_identity
+  // dkk belum ada utk role2 ini (bakal expose tombol edit yg error).
+  // UPDATE (permintaan user - "harusnya partner juga bisa akses DSO/DSP
+  // AR dan juga untuk HoA AR nya, namun pastikan untuk semuanya dia
+  // hanya bisa akses data untuk partnernya saja"): admin_partner SEKARANG
+  // dapat tab "dso"+"hoa" juga (RLS insert/update sudah ditambahkan utk
+  // admin_partner, scoped via mf_dse_admin_partner_has_access_mc/_branch
+  // - lihat migration allow_admin_partner_edit_dso_hoa_ar). admin_circle/
+  // admin_region TETAP cuma "dse" (belum diminta, belum ada RLS tulisnya).
+  if (role === "admin_partner") return CATEGORY_OPTIONS.filter((o) => o.k !== "control-center");
+  if (role === "admin_circle" || role === "admin_region") return CATEGORY_OPTIONS.filter((o) => o.k === "dse");
   if (role === "spm_sumatera") return CATEGORY_OPTIONS; // SPM Sumatera: semua kategori termasuk Control Center
   return CATEGORY_OPTIONS.filter((o) => o.k !== "control-center"); // role lain yg lolos gate di page.jsx: semua KECUALI Control Center
 }
@@ -8229,6 +8235,7 @@ export default function DSE_ProdAR({ theme, profile, onBack, category = "dse", s
   const [exportDailyFrom, setExportDailyFrom] = useState(() => calViewMonth + "-01"); // UPDATE (permintaan user - "buat defaultnya dari tanggal 1 bulan itu"): default awal rentang export harian = tanggal 1 bulan yg lagi dibuka, bukan hari ini
   const [exportDailyTo, setExportDailyTo] = useState(() => todayISO());
   const [exportingDailyRange, setExportingDailyRange] = useState(false);
+  const [exportingDailyPivot, setExportingDailyPivot] = useState(false);
   // BARU (permintaan user - "buat progress dan animasi yang sangat
   // bagus saat export export data ini"): state progress bersama utk
   // overlay animasi export (dipakai handleExportDailyRange &
@@ -8319,8 +8326,8 @@ export default function DSE_ProdAR({ theme, profile, onBack, category = "dse", s
       });
       const ws = buildXlsxSheet(head, body, [8, 9, 10, 11, 12]);
       const wb = XLSX.utils.book_new();
-      XLSX.utils.book_append_sheet(wb, ws, "Data Harian");
-      XLSX.writeFile(wb, `DataHarian_DSE_${exportDailyFrom}_sd_${exportDailyTo}.xlsx`);
+      XLSX.utils.book_append_sheet(wb, ws, "Total Penjualan");
+      XLSX.writeFile(wb, `TotalPenjualan_DSE_${exportDailyFrom}_sd_${exportDailyTo}.xlsx`);
       showToast(`Export selesai — ${body.length} baris.`, "ok");
     } catch (e) {
       setExportProgress({ active: false, label: "", current: 0, total: 0 });
@@ -8329,6 +8336,133 @@ export default function DSE_ProdAR({ theme, profile, onBack, category = "dse", s
       setExportingDailyRange(false);
     }
   };
+  // BARU (permintaan user - "tambahkan opsi untuk download data day by
+  // day misalkan kita ingin, sebelumnya ternyata total penjualan, saya
+  // ingin dipisah misal kolom 1 tanggal 1 november lalu tanggal 2 tanggal
+  // 3 dst, nama kolomnya di header itu misal 1 NOV, 2 NOV, 3 NOV"):
+  // versi PIVOT dari "Export Data Harian" di atas - 1 BARIS per DSE
+  // (bukan 1 baris per DSE per tanggal), dengan 1 KOLOM per tanggal dalam
+  // rentang (header "1 NOV", "2 NOV", dst), isinya Total Penjualan hari
+  // itu (SP+FWA+Voucher+Saldo, sama definisi dgn "Total Penjualan (Rp)"
+  // di Data Harian) - supaya tren harian 1 DSE langsung kebaca ke samping
+  // tanpa perlu pivot table manual di Excel. Fetch-nya SENGAJA diduplikasi
+  // persis dari handleExportDailyRange (bukan direfactor jadi 1 fungsi
+  // bersama) - biar aman, tidak ada risiko перubahan di export yg sudah
+  // ada & dipakai org lain kalau nanti salah satu perlu diubah sendiri2.
+  const handleExportDailyPivot = async () => {
+    if (!exportDailyFrom || !exportDailyTo || exportDailyFrom > exportDailyTo) {
+      showToast("Rentang tanggal tidak valid (dari harus <= sampai).", "error");
+      return;
+    }
+    setExportMenuOpen(false);
+    setExportingDailyPivot(true);
+    try {
+      // RAW: ambil SEMUA DSE aktif (is_revoked=false), termasuk yg
+      // vacant / tidak ada penjualan sama sekali di rentang terpilih -
+      // user minta data mentah lengkap, bukan cuma yg ada transaksinya.
+      // dse_code_3id diikutkan terpisah krn 1 DSE bisa punya 2 ID beda
+      // (IM3 & 3ID) - mf_dse_prod_ar sendiri hanya diisi per dse_code
+      // (IM3), dse_code_3id murni info identitas tambahan.
+      const dses = await fetchAllPaged(() => supabase.from("mf_dse_database").select("dse_code, dse_code_3id, region, branch, mc, mdi, ds_name").eq("is_revoked", false));
+      const metaByCode = {};
+      (dses || []).forEach((r) => { metaByCode[r.dse_code] = r; });
+      const codes = (dses || []).map((r) => r.dse_code);
+      const CHUNK = 500;
+      const PAGE = 1000;
+      const MAX_EXPORT_DAYS = 370; // 1 kolom per hari - batasi rentang biar sheet tidak jebol (Excel maks 16.384 kolom, tapi tetap dibatasi wajar)
+      const rangeDates = datesBetween(exportDailyFrom, exportDailyTo);
+      if (rangeDates.length > MAX_EXPORT_DAYS) {
+        showToast(`Rentang maksimal ${MAX_EXPORT_DAYS} hari utk format pivot (1 kolom per hari). Persempit rentang tanggalnya.`, "error");
+        setExportingDailyPivot(false);
+        return;
+      }
+      const totalByCodeDate = {}; // { [dse_code]: { [tanggal]: totalPenjualan } }
+      setExportProgress({ active: true, label: "Mengambil data harian...", current: 0, total: rangeDates.length, rows: 0 });
+      const chunksList = [];
+      for (let i = 0; i < codes.length; i += CHUNK) chunksList.push(codes.slice(i, i + CHUNK));
+      const BATCH_DATES = 5;
+      let rowsSeen = 0;
+      const fetchOneDate = async (dt) => {
+        const chunkResults = await Promise.all(chunksList.map(async (chunk) => {
+          let pf = 0;
+          let rows = [];
+          while (true) {
+            const { data: prodPage, error: e2 } = await supabase.from("mf_dse_prod_ar")
+              .select("dse_code, tanggal, nilai_sp, nilai_fwa, nilai_voucher, nilai_saldo")
+              .in("dse_code", chunk).eq("tanggal", dt)
+              .range(pf, pf + PAGE - 1);
+            if (e2) throw e2;
+            const batch = prodPage || [];
+            rows = rows.concat(batch);
+            if (batch.length < PAGE) break;
+            pf += PAGE;
+          }
+          return rows;
+        }));
+        return chunkResults.flat();
+      };
+      for (let bi = 0; bi < rangeDates.length; bi += BATCH_DATES) {
+        const dateBatch = rangeDates.slice(bi, bi + BATCH_DATES);
+        const batchResults = await Promise.all(dateBatch.map(fetchOneDate));
+        batchResults.forEach((rows) => {
+          rowsSeen += rows.length;
+          rows.forEach((p) => {
+            const total = fRaw(p.nilai_sp) + fRaw(p.nilai_fwa) + fRaw(p.nilai_voucher) + fRaw(p.nilai_saldo);
+            if (!totalByCodeDate[p.dse_code]) totalByCodeDate[p.dse_code] = {};
+            totalByCodeDate[p.dse_code][p.tanggal] = (totalByCodeDate[p.dse_code][p.tanggal] || 0) + total;
+          });
+        });
+        setExportProgress({ active: true, label: "Mengambil data harian...", current: Math.min(bi + BATCH_DATES, rangeDates.length), total: rangeDates.length, rows: rowsSeen });
+      }
+      setExportProgress({ active: false, label: "", current: 0, total: 0 });
+      if (!rowsSeen) {
+        showToast("Tidak ada data harian pada rentang tanggal tsb (cek lagi - data Oktober 2026 misalnya belum tersedia).", "error");
+        return;
+      }
+      // Header kolom tanggal: "1 NOV", "2 NOV", dst (DD + nama bulan
+      // singkat huruf besar) - ganti nama bulan otomatis kalau rentangnya
+      // melewati pergantian bulan.
+      const dayHeaders = rangeDates.map((dt) => {
+        const d = new Date(dt + "T00:00:00");
+        return `${d.getDate()} ${MONTH_NAMES_SHORT[d.getMonth()].toUpperCase()}`;
+      });
+      const head = ["#", "ID DSE (IM3)", "ID DSE (3ID)", "Partner", "Region", "Area", "District", "Nama DSE", ...dayHeaders, "Total Periode (Rp)"];
+      // RAW LENGKAP: semua DSE aktif ikut, termasuk yg vacant / tidak ada
+      // penjualan sama sekali di rentang ini (dayValues-nya akan tampil 0
+      // semua) - tidak difilter hanya yg ada transaksi, sesuai permintaan
+      // user "walaupun dsenya vacant atau tidak ada penjualan semuanya
+      // tetap tertarik datanya sempurna". Urutan rapi: Partner > Region >
+      // Area > District > Kode DSE, supaya 1 partner/area ngumpul jadi 1
+      // blok saat dibuka di Excel.
+      const sortedCodes = [...codes].sort((a, b) => {
+        const ma = metaByCode[a] || {}; const mb = metaByCode[b] || {};
+        return (ma.mdi || "").localeCompare(mb.mdi || "")
+          || (ma.region || "").localeCompare(mb.region || "")
+          || (ma.branch || "").localeCompare(mb.branch || "")
+          || (ma.mc || "").localeCompare(mb.mc || "")
+          || a.localeCompare(b);
+      });
+      const body = sortedCodes.map((code, i) => {
+        const m = metaByCode[code] || {};
+        const byDate = totalByCodeDate[code] || {};
+        const dayValues = rangeDates.map((dt) => byDate[dt] || 0);
+        const totalPeriode = dayValues.reduce((s, v) => s + v, 0);
+        return [i + 1, code, m.dse_code_3id || "", m.mdi || "", m.region || "", m.branch || "", m.mc || "", m.ds_name || "", ...dayValues, totalPeriode];
+      });
+      const moneyCols = Array.from({ length: dayHeaders.length + 1 }, (_, i) => 8 + i); // kolom tanggal pertama + Total Periode
+      const ws = buildXlsxSheet(head, body, moneyCols);
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, "Data Harian");
+      XLSX.writeFile(wb, `DataHarian_DSE_${exportDailyFrom}_sd_${exportDailyTo}.xlsx`);
+      showToast(`Export selesai — ${body.length} DSE, ${dayHeaders.length} kolom tanggal.`, "ok");
+    } catch (e) {
+      setExportProgress({ active: false, label: "", current: 0, total: 0 });
+      showToast(e.message || "Gagal export data harian (pivot).", "error");
+    } finally {
+      setExportingDailyPivot(false);
+    }
+  };
+
   const handleExportFullXlsx = async (includeCompare = true) => {
     setExportMenuOpen(false);
     setExportingFullXlsx(true);
@@ -10258,6 +10392,9 @@ export default function DSE_ProdAR({ theme, profile, onBack, category = "dse", s
                           <div style={{ fontSize: 10, color: t.lo, marginBottom: 6 }}>Catatan: data harian utk Oktober 2026 belum tersedia.</div>
                           <button onClick={handleExportDailyRange} disabled={exportingDailyRange} style={{ width: "100%", display: "flex", alignItems: "center", justifyContent: "center", gap: 6, padding: "7px 10px", borderRadius: 7, border: "none", background: t.teal, color: "#fff", fontSize: 11.5, fontWeight: 700, cursor: exportingDailyRange ? "default" : "pointer", fontFamily: FONT, opacity: exportingDailyRange ? 0.6 : 1 }}>
                             {exportingDailyRange ? <Loader2 size={12} className="spin" /> : <FileDown size={12} />} Export Data Harian
+                          </button>
+                          <button onClick={handleExportDailyPivot} disabled={exportingDailyPivot} style={{ width: "100%", display: "flex", alignItems: "center", justifyContent: "center", gap: 6, padding: "7px 10px", borderRadius: 7, border: "none", background: t.teal, color: "#fff", fontSize: 11.5, fontWeight: 700, cursor: exportingDailyPivot ? "default" : "pointer", fontFamily: FONT, opacity: exportingDailyPivot ? 0.6 : 1, marginTop: 6 }}>
+                            {exportingDailyPivot ? <Loader2 size={12} className="spin" /> : <FileDown size={12} />} Export Per Tanggal (Kolom 1 NOV, 2 NOV, ...)
                           </button>
                         </div>
                       </>

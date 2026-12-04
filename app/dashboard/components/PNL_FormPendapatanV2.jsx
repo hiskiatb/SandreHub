@@ -28,6 +28,7 @@ import supabase from "../../../lib/supabase";
 import {
   FONT, GRAD, mk, V2Styles, NumInput, Card, Body, SecLabel, TH, FormHeader, SecHero,
   SubtotalBanner, FooterBar, LoadingBlock, toMonthInt, toYearInt, numOrZero, fmtIDR, fmtPct, ctxKeyOf,
+  SaveSuccessPopup,
 } from "./PNL_V2Shared";
 
 // 6 baris margin partner — id dipakai sebagai key kolom DB (margin_<id>
@@ -117,6 +118,7 @@ export default function PNL_FormPendapatanV2({ theme, profile, activeContext, ca
   const ctxKey = ctxKeyOf(activeContext);
   const [loadedKey, setLoadedKey] = useState(null);
   const [saving, setSaving] = useState(false);
+  const [savedPopup, setSavedPopup] = useState(false); // permintaan user - popup animasi tiap kali Simpan berhasil
   const [margin, setMargin] = useState(emptyMargin);
   const [luarTemplateAmount, setLuarTemplateAmount] = useState(0);
   const [luarTemplateNote, setLuarTemplateNote] = useState("");
@@ -205,6 +207,8 @@ export default function PNL_FormPendapatanV2({ theme, profile, activeContext, ca
       if (error) throw error;
       setDirty(false);
       setIsFormDirty?.(false);
+      setSavedPopup(true);
+      setTimeout(() => setSavedPopup(false), 1800);
     } catch (e) {
       alert(e.message || "Gagal menyimpan Form Pendapatan V2.");
     } finally {
@@ -216,6 +220,7 @@ export default function PNL_FormPendapatanV2({ theme, profile, activeContext, ca
 
   return (
     <div style={{ width: "100%", margin: "0 auto", paddingBottom: canSave ? 80 : 0, fontFamily: FONT, WebkitFontSmoothing: "antialiased", color: t.hi }}>
+      <SaveSuccessPopup show={savedPopup} />
       <V2Styles d={d} t={t} />
       <FormHeader icon={ArrowUpRight} title="Form Pendapatan" activeContext={activeContext} readOnly={!canSave} t={t} headerRight={periodControl} />
 

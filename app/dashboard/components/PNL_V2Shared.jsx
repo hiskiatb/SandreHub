@@ -5,7 +5,8 @@
 // (PNL_FormPengeluaran.jsx) supaya V1 & V2 konsisten secara visual
 // (permintaan user: "style nya seperti P&L report v1").
 import React, { useState } from "react";
-import { Calculator, CheckCircle2, Eye } from "lucide-react";
+import { Calculator, CheckCircle2, Eye, Check } from "lucide-react";
+import { motion, AnimatePresence } from "framer-motion";
 
 export const FONT = `"DM Sans", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif`;
 export const GRAD = "linear-gradient(135deg,#ED1C24 0%,#C6168D 100%)";
@@ -99,6 +100,8 @@ export const V2Styles = ({ d, t }) => (
     .v2ta:focus{border-color:#ED1C24;box-shadow:0 0 0 3px rgba(237,28,36,0.14)} .v2ta::placeholder{color:${t.lo}}
     .v2ta:disabled{background:${t.roBg};border-color:${t.roBd};color:${t.mid}}
     .v2row:hover td{background:rgba(237,28,36,0.03)!important}
+    /* FIX (bug ditemukan user - "saat di hover ... ada kotak kotak dari mc yang ikut ke highlight di kolom sub kategori"): kolom sticky (lihat McSdmTable di PNL_FormPengeluaranV2.jsx) HARUS tetap solid/opaque saat hover - dia menutupi kolom MC yang ter-scroll di baliknya, kalau ikut kena tint transparan dari rule di atas maka kolom MC yang disembunyikan itu jadi sedikit kelihatan lagi (persis bug di screenshot user). */
+    .v2row:hover td.v2sticky-col{background:${t.card}!important}
     @keyframes v2spin{from{transform:rotate(0)}to{transform:rotate(360deg)}}
     .v2btn-p{display:inline-flex;align-items:center;gap:6px;padding:9px 18px;border-radius:9px;background:${GRAD};color:#fff;border:none;cursor:pointer;font-size:12px;font-weight:700;letter-spacing:0.05em;text-transform:uppercase;box-shadow:0 2px 10px rgba(237,28,36,0.30);font-family:inherit;transition:all 0.14s}
     .v2btn-p:hover{box-shadow:0 4px 18px rgba(237,28,36,0.42);transform:translateY(-1px)} .v2btn-p:disabled{opacity:0.55;cursor:not-allowed;transform:none;box-shadow:none}
@@ -267,6 +270,55 @@ export function FooterBar({ children, t, d }) {
     <div style={{ position:'fixed', bottom:0, left:0, right:0, borderTop:`1px solid ${t.line}`, background:d?'rgba(13,13,14,0.94)':'rgba(255,255,255,0.94)', backdropFilter:'blur(24px)', WebkitBackdropFilter:'blur(24px)', zIndex:60, padding:'11px 20px' }}>
       <div style={{ width:'100%', margin:'0 auto', display:'flex', alignItems:'center', justifyContent:'flex-end', gap:10 }}>{children}</div>
     </div>
+  );
+}
+
+// BARU (permintaan user - "setiap kali menyimpan harusnya ada pop up
+// animasi yang bagus"): toast animasi sukses setelah Simpan di form PNL
+// V2 (Pendapatan/Pengeluaran) - dipakai bareng tombol "Simpan" yg sudah
+// ada, BUKAN pengganti tombolnya. `show` dikontrol oleh pemanggil (jadi
+// true sesaat sesudah upsert berhasil, auto-reset ke false lewat
+// setTimeout di pemanggil juga) - komponen ini murni presentational,
+// posisinya fixed di atas layar jadi tetap kelihatan walau form-nya
+// panjang & sedang di-scroll ke bawah dekat FooterBar.
+export function SaveSuccessPopup({ show, label = "Tersimpan!" }) {
+  return (
+    <AnimatePresence>
+      {show && (
+        <motion.div
+          initial={{ opacity: 0, y: -24, scale: 0.9 }}
+          animate={{ opacity: 1, y: 0, scale: 1 }}
+          exit={{ opacity: 0, y: -16, scale: 0.95 }}
+          transition={{ type: "spring", stiffness: 420, damping: 28 }}
+          style={{
+            position: "fixed", top: 22, left: "50%", x: "-50%", translateX: "-50%",
+            zIndex: 200, display: "flex", alignItems: "center", gap: 10,
+            padding: "12px 20px 12px 14px", borderRadius: 999,
+            background: "linear-gradient(135deg,#1A9E90,#17877A)",
+            boxShadow: "0 14px 34px rgba(26,158,144,0.38)",
+            fontFamily: FONT,
+          }}
+        >
+          <div style={{ position: "relative", width: 26, height: 26, flexShrink: 0, display: "flex", alignItems: "center", justifyContent: "center" }}>
+            <motion.span
+              initial={{ scale: 0.5, opacity: 0.6 }}
+              animate={{ scale: 1.9, opacity: 0 }}
+              transition={{ duration: 0.9, repeat: Infinity, ease: "easeOut" }}
+              style={{ position: "absolute", width: 22, height: 22, borderRadius: "50%", border: "2px solid rgba(255,255,255,0.85)" }}
+            />
+            <motion.div
+              initial={{ scale: 0, rotate: -30 }}
+              animate={{ scale: 1, rotate: 0 }}
+              transition={{ type: "spring", stiffness: 420, damping: 15, delay: 0.05 }}
+              style={{ width: 22, height: 22, borderRadius: "50%", background: "rgba(255,255,255,0.22)", display: "flex", alignItems: "center", justifyContent: "center" }}
+            >
+              <Check size={14} color="#fff" strokeWidth={3.4} />
+            </motion.div>
+          </div>
+          <span style={{ fontSize: 13.5, fontWeight: 800, color: "#fff", letterSpacing: "-0.01em", whiteSpace: "nowrap" }}>{label}</span>
+        </motion.div>
+      )}
+    </AnimatePresence>
   );
 }
 

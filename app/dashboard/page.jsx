@@ -494,7 +494,21 @@ function DashCard({ icon, title, desc, tag, active, onClick, t, d, accent = {} }
   );
 }
 
-function LoadingScreen() {
+function LoadingScreen({ blank }) {
+  // BARU (permintaan user - "animasinya sudah bagus saat berhasil login
+  // sehingga tidak perlu lagi ada logo sandra loadingnya setelah berhasil
+  // masuk, langsung masuk ke halaman beranda saja"): animasi sukses di
+  // halaman login (LoginSuccessOverlay) sudah cukup sbg transisi - logo
+  // Sandra yang muter2 lagi di sini (loading screen dashboard) jadi
+  // duplikat/berlebihan kalau baru saja lewat animasi sukses login.
+  // `blank` di-set true HANYA utk render loading PERTAMA persis sesudah
+  // login (lihat flag sessionStorage "sandra_skip_dashboard_loading" di
+  // bawah) - render background polos tanpa logo sampai data siap, BUKAN
+  // dihilangkan sepenuhnya utk semua kasus (refresh manual/navigasi
+  // langsung ke /dashboard tetap tampilkan logo loading seperti biasa).
+  if (blank) {
+    return <div style={{ width:"100%", height:"100vh", background:"var(--background,#F4F4F7)" }} />;
+  }
   return (
     <div style={{ width:"100%", height:"100vh", display:"flex", alignItems:"center", justifyContent:"center", background:"var(--background,#F4F4F7)" }}>
       <HubLogoLoader variant="sandra" logoSize={88} />
@@ -602,6 +616,21 @@ function PnlPickerPrompt({
 export default function DashboardPage() {
   const router = useRouter();
   const [loading,           setLoading]          = useState(true);
+  // BARU: true HANYA utk 1x render loading PERTAMA tepat sesudah login
+  // sukses (lihat LoginSuccessOverlay di /sandra/login) - supaya tidak ada
+  // logo Sandra loading screen yang terasa duplikat sesudah animasi sukses
+  // login. Dibaca sekali dari sessionStorage lalu LANGSUNG dihapus, jadi
+  // refresh manual/navigasi lain ke /dashboard tetap dapat loading screen
+  // normal (dgn logo) seperti biasa.
+  const [skipLoadingLogo] = useState(() => {
+    try {
+      if (typeof window !== "undefined" && sessionStorage.getItem("sandra_skip_dashboard_loading") === "1") {
+        sessionStorage.removeItem("sandra_skip_dashboard_loading");
+        return true;
+      }
+    } catch { /* sessionStorage bisa diblokir di beberapa browser/mode - aman diabaikan */ }
+    return false;
+  });
   const [profile,           setProfile]          = useState(null);
   const [view,              setView]             = useState("overview");
   const [theme,             setTheme]            = useState(() =>
@@ -1236,7 +1265,7 @@ export default function DashboardPage() {
   const hideDatePicker    = HIDE_DATE_PICKER_VIEWS.has(view);
   const hideSidebarFilter = !SHOW_SIDEBAR_FILTER_VIEWS.has(view);
 
-  if (loading) return <LoadingScreen />;
+  if (loading) return <LoadingScreen blank={skipLoadingLogo} />;
 
   // ── Sidebar ───────────────────────────────────────────────────────────────
   const SidebarInner = () => (
@@ -1400,10 +1429,17 @@ export default function DashboardPage() {
                               MDI Dashboard ... dipakai utk analisis"): slide
                               per Partner per bulan (KPI score, leaderboard
                               PNL/AR/produktivitas DSE per Area) - lihat
-                              MDI_Dashboard.jsx. SPM-only, sama scope-nya
-                              dgn Control Center/Pivot Summary di atas
-                              (data lintas semua Partner). */}
-                          {(isSPM || isAdminLevel) && <SNavItem icon={<Trophy size={13} />} label="MDI Dashboard" active={view === "mdi-dashboard"} onClick={() => navigate("mdi-dashboard")} />}
+                              MDI_Dashboard.jsx.
+                              UPDATE (permintaan user - "mengapa saat login
+                              di partner level masih ada sub menu mdi
+                              dashboard, itu masih khusus spm_sumatera
+                              saja"): sempat dibuka juga ke isAdminLevel
+                              (admin_partner/circle/region), SEKARANG
+                              ditutup lagi balik ke SPM-only sesuai
+                              instruksi user ini - data lintas semua
+                              Partner, sama scope-nya dgn Control
+                              Center/Pivot Summary di atas. */}
+                          {isSPM && <SNavItem icon={<Trophy size={13} />} label="MDI Dashboard" active={view === "mdi-dashboard"} onClick={() => navigate("mdi-dashboard")} />}
                           {isTrueSPM && <SNavItem icon={<Upload size={13} />} label="Upload Data Provided" active={view === DATA_PROVIDED_BULK_VIEW} onClick={() => navigate(DATA_PROVIDED_BULK_VIEW)} />}
                         </div>
                       )}
@@ -1692,7 +1728,11 @@ export default function DashboardPage() {
                       dari V1 di atas (permintaan user - lihat PNL_FormPendapatanV2.
                       jsx / PNL_FormPengeluaranV2.jsx). Audiens: SPM + Admin MC/
                       Area (beda dari V1 yg justru menyembunyikan dua role itu). */}
-                  {(isSPM || isMPX || isAdminArea) && (
+                  {/* FIX (permintaan user - "harusnya disini ada mdi P&L
+                      Report" - kartu ini di Daftar Menu utama ketinggalan
+                      waktu isAdminPartnerRole dibuka di sidebar/gate lain,
+                      sekarang disamakan). */}
+                  {(isSPM || isMPX || isAdminArea || isAdminPartnerRole) && (
                     <DashCard icon={<PieChart size={20} />} title="MDI P&L Report"
                       desc="Laporan Pendapatan & Pengeluaran per Partner MDI."
                       tag="Baru" active={true} onClick={() => navigate("pnl-mpx-v2")} t={t} d={d}
@@ -1704,18 +1744,14 @@ export default function DashboardPage() {
                       score + leaderboard PNL/AR/produktivitas DSE per
                       Area, dipakai utk analisis"): lihat MDI_Dashboard.jsx.
                       SPM-only - data lintas semua Partner, sama scope-nya
-                      dgn Control Center/Pivot Summary. */}
-                  {/* FIX (permintaan user - "dashboard mdi juga bisa diakses
-                      harusnya"): dibuka juga ke admin_partner/admin_region/
-                      admin_circle (isAdminLevel) - TETAP tidak ke admin_mc/
-                      admin_area (keduanya cuma dapat MDI P&L Report & Prod.
-                      & AR saja, konsisten dgn posisi mereka di hierarki).
-                      Data-nya di-scope per partner/region di dalam MDI_
-                      Dashboard.jsx sendiri (lihat prop profile/masterData
-                      di bawah) - admin_circle TETAP lihat semua (seluruh
-                      Sumatera), sejalan dgn 3 tingkat yg sama dipakai di
-                      Payout Tracker. */}
-                  {(isSPM || isAdminLevel) && (
+                      dgn Control Center/Pivot Summary.
+                      SEMPAT dibuka juga ke admin_partner/admin_region/
+                      admin_circle (isAdminLevel) per permintaan user saat
+                      itu, TAPI SEKARANG ditutup lagi balik ke SPM-only
+                      sesuai instruksi user terbaru ("mengapa saat login di
+                      partner level masih ada sub menu mdi dashboard, itu
+                      masih khusus spm_sumatera saja"). */}
+                  {isSPM && (
                     <DashCard icon={<Trophy size={20} />} title="MDI Dashboard"
                       desc="Slide analisis per Partner per bulan — KPI score, leaderboard PNL, AR, dan produktivitas DSE per Area."
                       tag="Baru" active={true} onClick={() => navigate("mdi-dashboard")} t={t} d={d}
@@ -1978,7 +2014,7 @@ export default function DashboardPage() {
             )}
 
             {/* ── MDI Dashboard — slide analisis per Partner per bulan ── */}
-            {view === "mdi-dashboard" && (isSPM || isAdminLevel) && !viewUnderMaint && (
+            {view === "mdi-dashboard" && isSPM && !viewUnderMaint && (
               <motion.div key="mdidash" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ duration: 0.18 }}>
                 <button className="back-btn" onClick={() => navigate("overview")} style={{ marginBottom: 22 }}><ChevronLeft size={15} /> Kembali ke Daftar Menu</button>
                 <MDI_Dashboard theme={theme} profile={profile} masterData={masterData} />
