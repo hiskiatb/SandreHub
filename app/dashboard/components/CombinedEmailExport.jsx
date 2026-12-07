@@ -491,10 +491,22 @@ export default function CombinedEmailExport({ theme }) {
     const { data: mappingRows } = await supabase.from(role.mappingTable).select("*");
     (mappingRows || []).forEach((m) => { if (m[role.codeField]) mappingByKey.set(String(m[role.codeField]).toLowerCase(), m); });
 
+    // FIX (permintaan user - "bukannya semua partner harusnya ada ya"):
+    // dulu kode yang belum PERNAH disentuh di halaman Admin Level Mapping
+    // (makanya belum ada baris di mf_dse_admin_{partner,circle,region}_
+    // mapping) langsung dianggap "Tidak Ditemukan" & emailnya tidak
+    // tersimpan, padahal kodenya SAH ada di mf_dse_database (roster utama).
+    // Sekarang ambil referensi semua kode valid dari mf_dse_database dulu -
+    // kalau kode di file upload cocok dengan referensi ini tapi belum ada
+    // row mapping-nya, buat otomatis (upsert) baru lanjut simpan emailnya,
+    // supaya tidak perlu buka Admin Level Mapping manual satu-satu dulu.
+    const { data: refRows } = await supabase.from("mf_dse_database").select(role.codeField).not(role.codeField, "is", null);
+    const refSet = new Set((refRows || []).map((r) => String(r[role.codeField] || "").trim().toLowerCase()).filter(Boolean));
+
     const { idxCode, idxLabel, idxEmail, error } = detectFlatColumns(role, sheetRowsRaw[0]);
     if (error) return { ok: false, error };
 
-    let addedCount = 0, skippedCount = 0, notFoundCount = 0, touched = 0;
+    let addedCount = 0, skippedCount = 0, notFoundCount = 0, touched = 0, autoCreatedCount = 0;
     const notFoundSample = [];
     let lastCode = "";
     for (let i = 1; i < sheetRowsRaw.length; i++) {
@@ -503,7 +515,18 @@ export default function CombinedEmailExport({ theme }) {
       if (codeCell) lastCode = codeCell;
       const codeRaw = codeCell || lastCode;
       if (!codeRaw) continue;
-      const mapping = mappingByKey.get(codeRaw.toLowerCase());
+      let mapping = mappingByKey.get(codeRaw.toLowerCase());
+      if (!mapping && refSet.has(codeRaw.toLowerCase())) {
+        const { data: created, error: createErr } = await supabase.from(role.mappingTable)
+          .upsert({ [role.codeField]: codeRaw, active: true }, { onConflict: role.codeField })
+          .select()
+          .single();
+        if (!createErr && created) {
+          mapping = created;
+          mappingByKey.set(codeRaw.toLowerCase(), created);
+          autoCreatedCount++;
+        }
+      }
       if (!mapping) { notFoundCount++; if (notFoundSample.length < 5) notFoundSample.push(codeRaw); continue; }
       const labelRaw = idxLabel >= 0 ? String(line[idxLabel] || "").trim() : "";
       const emailCell = String(line[idxEmail] || "").trim();
@@ -520,7 +543,7 @@ export default function CombinedEmailExport({ theme }) {
         addedCount++;
       }
     }
-    return { ok: true, addedCount, skippedCount, notFoundCount, touched, notFoundSample };
+    return { ok: true, addedCount, skippedCount, notFoundCount, touched, notFoundSample, autoCreatedCount };
   };
 
   const processSheet = async (roleKey, sheetRowsRaw) => {

@@ -679,8 +679,27 @@ export default function PNL_DepoManager({ t, d, partnerName, depos, depoMcRows, 
         </div>
 
         {/* ── Footer: Batalkan / Simpan Semua Perubahan ── */}
+        {/* FIX (permintaan user - "bagian ini harusnya selalu tampak"):
+            dulu footer ini cuma baris biasa di akhir konten - kalau
+            daftar Depo/District panjang & modal (wrapper overflowY:auto
+            di pemanggilnya - PNL_FormPengeluaranV2/PNL_SummaryV2) jadi
+            scroll, footer ini ikut ke-scroll hilang dari layar padahal
+            tombol "Simpan Semua Perubahan"-nya paling penting. Sekarang
+            position:sticky bottom:0 - selalu nempel di bawah area yg
+            discroll, dari mana pun parent-nya (tidak perlu tahu scroll
+            container-nya yg mana). Margin negatif + padding dalam dipakai
+            supaya footer "mentok" rata kiri-kanan-bawah modal (menutupi
+            padding 22px milik div pembungkusnya), bukan cuma float di
+            tengah dgn celah putih di sisi2nya.
+         */}
         {editable && (
-          <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", paddingTop: 6, borderTop: `1px solid ${t.line}` }}>
+          <div style={{
+            display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap",
+            position: "sticky", bottom: 0, zIndex: 5,
+            margin: "0 -22px -22px", padding: "14px 22px 18px",
+            background: t.card, borderTop: `1px solid ${t.line}`,
+            boxShadow: d ? "0 -10px 24px rgba(0,0,0,0.35)" : "0 -10px 24px rgba(0,0,0,0.10)",
+          }}>
             <div style={{ flex: 1, minWidth: 220, display: "flex", alignItems: "flex-start", gap: 7 }}>
               <Info size={13} color={t.lo} style={{ flexShrink: 0, marginTop: 1.5 }} />
               <span style={{ fontSize: 11, color: t.lo, lineHeight: 1.5 }}>

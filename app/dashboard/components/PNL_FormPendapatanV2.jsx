@@ -22,11 +22,11 @@
 //      memanggil komponen bulk-upload yg sama utk SEMUA Branch/Partner).
 // Disimpan ke tabel `pnl_reports_v2` (terpisah dari pnl_reports V1),
 // 1 baris per partner+branch+mpc_mp3+month+year.
-import { useEffect, useMemo, useState, useCallback } from "react";
+import { useEffect, useMemo, useState, useCallback, useRef } from "react";
 import { ArrowUpRight, Banknote, ChevronDown, Gauge, Globe2, Info, Lock, MapPin, Save, ShieldCheck } from "lucide-react";
 import supabase from "../../../lib/supabase";
 import {
-  FONT, GRAD, mk, V2Styles, NumInput, Card, Body, SecLabel, TH, FormHeader, SecHero,
+  FONT, GRAD, mk, V2Styles, NumInput, Card, Body, SecLabel, TH, FormHeader, SecHero, LockedFieldPopup,
   SubtotalBanner, FooterBar, LoadingBlock, toMonthInt, toYearInt, numOrZero, fmtIDR, fmtPct, ctxKeyOf,
   SaveSuccessPopup,
 } from "./PNL_V2Shared";
@@ -119,6 +119,19 @@ export default function PNL_FormPendapatanV2({ theme, profile, activeContext, ca
   const [loadedKey, setLoadedKey] = useState(null);
   const [saving, setSaving] = useState(false);
   const [savedPopup, setSavedPopup] = useState(false); // permintaan user - popup animasi tiap kali Simpan berhasil
+  // BARU (permintaan user - "saat di klik, informasikan bahwa bagian ini
+  //   akan diisi oleh spm sumatera, buat dengan bagus animasinya"): klik
+  //   di kolom "Distribution Fee & Rewards" (readOnly, cuma diisi SPM
+  //   lewat Bulk Upload Data Provided) memunculkan bubble animasi di
+  //   titik klik - lihat LockedFieldPopup di PNL_V2Shared.jsx.
+  const [lockedNotice, setLockedNotice] = useState(null); // {x,y} | null
+  const lockedNoticeTimer = useRef(null);
+  const showLockedNotice = useCallback((e) => {
+    setLockedNotice({ x: e.clientX, y: e.clientY });
+    clearTimeout(lockedNoticeTimer.current);
+    lockedNoticeTimer.current = setTimeout(() => setLockedNotice(null), 2200);
+  }, []);
+  useEffect(() => () => clearTimeout(lockedNoticeTimer.current), []);
   const [margin, setMargin] = useState(emptyMargin);
   const [luarTemplateAmount, setLuarTemplateAmount] = useState(0);
   const [luarTemplateNote, setLuarTemplateNote] = useState("");
@@ -221,6 +234,7 @@ export default function PNL_FormPendapatanV2({ theme, profile, activeContext, ca
   return (
     <div style={{ width: "100%", margin: "0 auto", paddingBottom: canSave ? 80 : 0, fontFamily: FONT, WebkitFontSmoothing: "antialiased", color: t.hi }}>
       <SaveSuccessPopup show={savedPopup} />
+      <LockedFieldPopup show={!!lockedNotice} coords={lockedNotice} />
       <V2Styles d={d} t={t} />
       <FormHeader icon={ArrowUpRight} title="Form Pendapatan" activeContext={activeContext} readOnly={!canSave} t={t} headerRight={periodControl} />
 
@@ -423,7 +437,7 @@ export default function PNL_FormPendapatanV2({ theme, profile, activeContext, ca
                     {DATA_PROVIDED_ROWS.filter((r) => !r.isScore).map((r) => (
                       <tr key={r.id} className="v2row" style={{ borderBottom: `1px solid ${t.lineH}` }}>
                         <td style={{ padding: "9px 8px", fontWeight: 700, color: t.hi }}>{r.label}</td>
-                        <td style={{ padding: "9px 8px", width: 220 }}>
+                        <td style={{ padding: "9px 8px", width: 220, cursor: "pointer" }} onClick={showLockedNotice} title="Diisi oleh SPM Sumatera">
                           <NumInput numericValue={dataProvided[r.id]} readOnly />
                         </td>
                       </tr>

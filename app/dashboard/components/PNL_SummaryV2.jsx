@@ -18,11 +18,13 @@
 // Depo tidak nyimpen branch langsung - branch sebuah Depo/mc dipetakan
 // lewat mf_dse_database (mdi/branch/mc), konsisten dgn cara Form
 // Pengeluaran V2 & Kelola Depo nentuin Area.
-import { useEffect, useMemo, useState, Fragment } from "react";
-import { LayoutGrid, ArrowUpRight, ArrowDownLeft, Info, ChevronDown, ChevronRight } from "lucide-react";
+import { useEffect, useMemo, useState, useCallback, Fragment } from "react";
+import { createPortal } from "react-dom";
+import { LayoutGrid, ArrowUpRight, ArrowDownLeft, Info, ChevronDown, ChevronRight, Settings2 } from "lucide-react";
 import supabase from "../../../lib/supabase";
 import { MARGIN_ROWS, DATA_PROVIDED_ROWS, summarizePendapatan } from "./PNL_FormPendapatanV2";
 import { PENGELUARAN_CATALOG, summarizePengeluaran } from "./PNL_FormPengeluaranV2";
+import PNL_DepoManager from "./PNL_DepoManager";
 import {
   FONT, GRAD, mk, V2Styles, Card, Body, SecLabel, FormHeader, LoadingBlock,
   toMonthInt, toYearInt, numOrZero, fmtIDR, fmtPct, ctxKeyOf,
@@ -106,7 +108,7 @@ function mergeExpRows(rows) {
   return merged;
 }
 
-export default function PNL_SummaryV2({ theme, activeContext, partnerScope }) {
+export default function PNL_SummaryV2({ theme, activeContext, partnerScope, canEdit }) {
   const d = theme === "dark";
   const t = useMemo(() => mk(d), [d]);
   const ctxKey = ctxKeyOf(activeContext);
@@ -114,6 +116,45 @@ export default function PNL_SummaryV2({ theme, activeContext, partnerScope }) {
   // jangan block dgn PnlPickerPrompt - langsung tampilkan akumulasi
   // "ALL" sesuai filter Region/Partner/Cabang yg sudah dipilih di atas.
   const isAggregate = !ctxKey;
+  // BARU (permintaan user - "disummary ini ada kelola depo juga" / "tombol
+  // kelola depo"): tombol "Kelola Depo" SEKARANG juga ada di Summary P&L
+  // (sebelumnya cuma ada di tab Pengeluaran) - partner/admin sering buka
+  // Summary dulu, jadi lebih cepat kalau bisa langsung kelola Depo dari
+  // sini tanpa pindah tab. Muncul HANYA kalau 1 Partner spesifik sudah
+  // dipilih (Depo scoped per partner, tidak masuk akal di tampilan
+  // akumulasi "Semua Partner") & canEdit true. Query master data (mc
+  // list/Depo/mapping District->Depo) persis sama dgn
+  // PNL_FormPengeluaranV2.jsx (loadMaster) supaya datanya konsisten.
+  const partnerName = activeContext?.mpxName || "";
+  const editable = !!canEdit;
+  const [mcList, setMcList] = useState([]);
+  const [depos, setDepos] = useState([]);
+  const [depoMcRows, setDepoMcRows] = useState([]);
+  const [showDepoManager, setShowDepoManager] = useState(false);
+  const loadMaster = useCallback(async () => {
+    if (!partnerName) return;
+    const [{ data: dseRows }, { data: depoRows }, { data: dmRows }] = await Promise.all([
+      supabase.from("mf_dse_database").select("mc, branch, region").eq("mdi", partnerName).eq("is_revoked", false).not("mc", "is", null),
+      supabase.from("pnl_v2_depo").select("id, depo_name, active").eq("partner_name", partnerName).eq("active", true).order("depo_name"),
+      supabase.from("pnl_v2_depo_mc").select("mc, depo_id"),
+    ]);
+    const seenMc = new Set();
+    const mcs = [];
+    (dseRows || []).forEach((r) => {
+      if (seenMc.has(r.mc)) return;
+      seenMc.add(r.mc);
+      mcs.push({ mc: r.mc, branch: r.branch, region: r.region });
+    });
+    mcs.sort((a, b) => a.mc.localeCompare(b.mc));
+    setMcList(mcs);
+    setDepos(depoRows || []);
+    const mcSet = new Set(mcs.map((m) => m.mc));
+    setDepoMcRows((dmRows || []).filter((r) => mcSet.has(r.mc)));
+  }, [partnerName]);
+  useEffect(() => {
+    const timer = setTimeout(() => { loadMaster(); }, 0);
+    return () => clearTimeout(timer);
+  }, [loadMaster]);
   const aggKey = useMemo(() => JSON.stringify({
     p: activeContext?.mpxName || "", b: activeContext?.branch || "",
     ty: activeContext?.mpxType || "", m: toMonthInt(activeContext?.month), y: toYearInt(activeContext?.year),
@@ -282,7 +323,30 @@ export default function PNL_SummaryV2({ theme, activeContext, partnerScope }) {
   return (
     <div style={{ width: "100%", margin: "0 auto", fontFamily: FONT, WebkitFontSmoothing: "antialiased", color: t.hi }}>
       <V2Styles d={d} t={t} />
-      <FormHeader icon={LayoutGrid} title="Summary P&L" activeContext={headerContext} t={t} />
+      <FormHeader icon={LayoutGrid} title="Summary P&L" activeContext={headerContext} t={t}
+        headerRight={partnerName && editable ? (
+          <button onClick={() => setShowDepoManager(true)} className="v2btn-g" title="Kelola Depo"
+            style={{ display: "inline-flex", alignItems: "center", gap: 7, padding: "8px 14px", borderRadius: 9 }}>
+            <Settings2 size={13} /> Kelola Depo
+          </button>
+        ) : undefined} />
+
+      {/* FIX (permintaan user - "masih belum tampil, harus scroll dulu"):
+          render lewat createPortal ke document.body - lihat catatan
+          panjang di PNL_FormPengeluaranV2.jsx soal kenapa overlay
+          position:fixed ini harus keluar dari <motion.div> (framer-motion)
+          pembungkus tab, bukan dirender inline di sini. */}
+      {showDepoManager && typeof document !== "undefined" && createPortal(
+        <div
+          onClick={() => setShowDepoManager(false)}
+          style={{ position: "fixed", inset: 0, zIndex: 9100, background: "rgba(0,0,0,0.55)", display: "flex", alignItems: "center", justifyContent: "center", padding: 16 }}
+        >
+          <div onClick={(e) => e.stopPropagation()} style={{ width: "100%", maxWidth: 980, maxHeight: "88vh", overflowY: "auto", borderRadius: 16, boxShadow: "0 24px 60px rgba(0,0,0,0.45)" }}>
+            <PNL_DepoManager t={t} d={d} partnerName={partnerName} depos={depos} depoMcRows={depoMcRows} mcList={mcList} editable={editable} onChanged={loadMaster} contextBranch={activeContext?.branch || ""} onClose={() => setShowDepoManager(false)} />
+          </div>
+        </div>,
+        document.body
+      )}
 
       {loading ? <LoadingBlock label="Memuat Summary V2..." t={t} /> : (
         <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>

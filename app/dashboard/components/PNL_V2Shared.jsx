@@ -5,7 +5,7 @@
 // (PNL_FormPengeluaran.jsx) supaya V1 & V2 konsisten secara visual
 // (permintaan user: "style nya seperti P&L report v1").
 import React, { useState } from "react";
-import { Calculator, CheckCircle2, Eye, Check } from "lucide-react";
+import { Calculator, CheckCircle2, Eye, Check, ShieldCheck } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 
 export const FONT = `"DM Sans", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif`;
@@ -316,6 +316,58 @@ export function SaveSuccessPopup({ show, label = "Tersimpan!" }) {
             </motion.div>
           </div>
           <span style={{ fontSize: 13.5, fontWeight: 800, color: "#fff", letterSpacing: "-0.01em", whiteSpace: "nowrap" }}>{label}</span>
+        </motion.div>
+      )}
+    </AnimatePresence>
+  );
+}
+
+// BARU (permintaan user - "saat di klik, informasikan bahwa bagian ini
+// akan diisi oleh spm sumatera, buat dengan bagus animasinya"): bubble
+// kecil yg muncul PERSIS di titik klik tiap kali user klik field yg
+// terkunci (readOnly, cuma bisa diisi SPM Sumatera - mis. kolom
+// Distribution Fee & Rewards di Form Pendapatan V2). Gaya animasi
+// (spring pop-in + ring pulsing) SENGAJA dibuat mirip SaveSuccessPopup di
+// atas biar konsisten, tapi posisinya mengikuti koordinat klik (bukan
+// fixed top-center) & auto-hilang sendiri - parent cukup simpan
+// {x,y}|null di state & reset ke null lewat setTimeout saat klik baru.
+export function LockedFieldPopup({ show, coords, label = "Bagian ini akan diisi oleh SPM Sumatera" }) {
+  return (
+    <AnimatePresence>
+      {show && coords && (
+        <motion.div
+          initial={{ opacity: 0, y: 8, scale: 0.88 }}
+          animate={{ opacity: 1, y: 0, scale: 1 }}
+          exit={{ opacity: 0, y: 6, scale: 0.92 }}
+          transition={{ type: "spring", stiffness: 440, damping: 26 }}
+          style={{
+            position: "fixed", left: coords.x, top: coords.y, x: "-50%", y: "-100%", translateX: "-50%", translateY: "calc(-100% - 14px)",
+            zIndex: 300, pointerEvents: "none", display: "flex", alignItems: "center", gap: 9,
+            padding: "10px 16px 10px 12px", borderRadius: 14,
+            background: "linear-gradient(135deg,#2563EB,#1D4ED8)",
+            boxShadow: "0 14px 34px rgba(37,99,235,0.35)",
+            fontFamily: FONT, whiteSpace: "nowrap",
+          }}
+        >
+          <div style={{ position: "relative", width: 22, height: 22, flexShrink: 0, display: "flex", alignItems: "center", justifyContent: "center" }}>
+            <motion.span
+              initial={{ scale: 0.5, opacity: 0.6 }}
+              animate={{ scale: 1.8, opacity: 0 }}
+              transition={{ duration: 0.9, repeat: Infinity, ease: "easeOut" }}
+              style={{ position: "absolute", width: 18, height: 18, borderRadius: "50%", border: "2px solid rgba(255,255,255,0.85)" }}
+            />
+            <motion.div
+              initial={{ scale: 0, rotate: -25 }}
+              animate={{ scale: 1, rotate: 0 }}
+              transition={{ type: "spring", stiffness: 420, damping: 15, delay: 0.05 }}
+              style={{ width: 18, height: 18, borderRadius: "50%", background: "rgba(255,255,255,0.22)", display: "flex", alignItems: "center", justifyContent: "center" }}
+            >
+              <ShieldCheck size={12} color="#fff" strokeWidth={2.6} />
+            </motion.div>
+          </div>
+          <span style={{ fontSize: 12.5, fontWeight: 700, color: "#fff", letterSpacing: "-0.005em" }}>{label}</span>
+          {/* ekor kecil mengarah ke titik klik */}
+          <div style={{ position: "absolute", bottom: -5, left: "50%", transform: "translateX(-50%) rotate(45deg)", width: 10, height: 10, background: "#1D4ED8" }} />
         </motion.div>
       )}
     </AnimatePresence>

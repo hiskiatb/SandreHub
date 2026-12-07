@@ -793,13 +793,7 @@ export default function DashboardPage() {
   const viewUnderMaint = !!CONTROLLABLE_MENUS[viewMenuKey] && menuMaint(viewMenuKey);
 
   // ── PNL form access ───────────────────────────────────────────────────────
-  const canPnl = useMemo(() => {
-    if (!activePartner || !activeBranch) return false;
-    if ((isMPX || isAdminPartnerRole) && activePartner !== profile?.partner_name) return false;
-    const partnerTypes = [...new Set(masterData.filter(i => i.partner_name === activePartner).map(i => i.mpc_mp3))];
-    if (partnerTypes.length > 1 && (!activeType || activeType === "ALL")) return false;
-    return true;
-  }, [activePartner, activeBranch, activeType, isMPX, isAdminPartnerRole, profile?.partner_name, masterData]);
+
 
   const availableYears  = useMemo(() => Array.from({ length: CURRENT_YEAR - 2026 + 1 }, (_, i) => (2026 + i).toString()).reverse(), []);
   // CUTOVER V1/V2 (permintaan user - "untuk start periode di v2 ini hanya
@@ -856,6 +850,44 @@ export default function DashboardPage() {
     (async () => {
       const { data: { user } } = await supabase.auth.getUser();
       if (!user) return router.push("/sandra/login");
+
+      // FIX (temuan user - "saya memindahkan mapping partnernya namun saat
+      // saya refresh ini dia tetap akses partner lamanya"): profiles.role/
+      // partner_name/dst cuma di-generate SEKALI saat login (lihat
+      // handleVerifyOtp di /sandra/login), jadi kalau admin ganti mapping
+      // Partner/Circle/Region/MC/Area SETELAH user itu login, sesi yang
+      // sedang aktif tidak pernah tahu - tetap pakai partner_name lama
+      // sampai user logout+login ulang manual. Sekarang re-sync OTOMATIS
+      // best-effort di setiap load dashboard (refresh termasuk) - panggil
+      // ulang SEMUA login_apply RPC (persis pola di /sandra/login) sebelum
+      // baca tabel profiles, supaya profiles selalu mengikuti mapping yg
+      // LIVE tanpa perlu logout manual.
+      // FIX (ditemukan saat audit menyeluruh admin_partner/admin_region -
+      // permintaan user "coba check sekali lagi fitur2 di admin region dan
+      // partner apakah sudah berjalan sempurna"): urutan panggilan di sini
+      // MENENTUKAN siapa yg "menang" menulis profiles.partner_name (semua
+      // RPC ini upsert ke kolom yg SAMA, yg terakhir jalan menimpa yg
+      // sebelumnya). Urutan lama (mc, area, partner, circle, region) bikin
+      // akun dgn role geografis (area/circle/region) YG JUGA punya role
+      // mc/partner (akun dobel-role, mis. mc+area atau partner+region)
+      // berakhir dgn profiles.partner_name berisi daftar BRANCH/REGION,
+      // BUKAN nama Partner/mdi asli - padahal partner_name dipakai di
+      // banyak tempat (canPnl, PayoutTracker, dll) sbg "partner tunggal
+      // milik user ini". Ditemukan nyata di 6+ akun produksi kombinasi
+      // mc+area & 1 akun admin_partner+admin_region - bikin Form
+      // Pendapatan/Pengeluaran V2 macet selamanya di layar "Memuat tab
+      // laporan...". Fix: role GEOGRAFIS (area/circle/region) dipanggil
+      // DULU, baru mc/partner TERAKHIR - supaya identitas partner/mdi
+      // (yg lebih sering dipakai sbg "partner tunggal") selalu menang
+      // kalau akunnya dobel-role. Urutan ini WAJIB disamakan persis di
+      // /sandra/login/page.jsx (handleVerifyOtp) - jangan diubah salah
+      // satu saja.
+      try { await supabase.rpc("mf_dse_admin_area_login_apply", { p_email: user.email }); } catch { /* best-effort */ }
+      try { await supabase.rpc("mf_dse_admin_circle_login_apply", { p_email: user.email }); } catch { /* best-effort */ }
+      try { await supabase.rpc("mf_dse_admin_region_login_apply", { p_email: user.email }); } catch { /* best-effort */ }
+      try { await supabase.rpc("mf_dse_admin_mc_login_apply", { p_email: user.email }); } catch { /* best-effort */ }
+      try { await supabase.rpc("mf_dse_admin_partner_login_apply", { p_email: user.email }); } catch { /* best-effort */ }
+
       const { data: prof } = await supabase.from("profiles").select("*").eq("id", user.id).single();
 
       // MULTI-ROLE (permintaan user - "ini role akan ada beberapa dan bisa
@@ -1054,6 +1086,31 @@ export default function DashboardPage() {
     else if (!activePartner && activeRegion !== "SUMATERA") list = list.filter(i => i.region === activeRegion);
     return [...new Set(list.map(i => i.partner_name))];
   }, [masterData, activeRegion, iohLockedRegion, activePartner]);
+
+  // FIX (bugreport user - akun multi-role admin_partner+admin_region
+  // "nyangkut" selamanya di layar PnlPickerPrompt walau Partner+Area
+  // sudah keisi/"Konteks laporan siap"): dulu isAdminPartnerRole dikunci
+  // via exact-string `activePartner !== profile?.partner_name` - utk akun
+  // yg JUGA punya role lain (mis. admin_region), auto re-sync profil di
+  // tiap load dashboard (lihat fetch user/profiles di atas) memanggil
+  // SEMUA login_apply RPC berurutan & yang TERAKHIR jalan "menang" nulis
+  // ke profiles.partner_name/role - jadi utk akun ini profiles.partner_name
+  // malah kebawa nilai REGION (mis. "CENTRAL SUMATERA") dari
+  // mf_dse_admin_region_login_apply, bukan nama Partner - exact-match ke
+  // activePartner (nama Partner asli) jadi TIDAK PERNAH cocok, canPnl
+  // selalu false. Sekarang cek keanggotaan di `filteredPartners`
+  // (sudah RLS-scoped & role-aware lewat masterData) - lebih benar &
+  // sekalian membereskan bug lama lain: admin_partner yg pegang >1 mdi
+  // (profile.partner_name jadi "PT A, PT B") juga dulu ketolak di partner
+  // ke-2 & seterusnya krn exact-string-compare.
+  const canPnl = useMemo(() => {
+    if (!activePartner || !activeBranch) return false;
+    if (isMPX && activePartner !== profile?.partner_name) return false;
+    if (isAdminPartnerRole && !filteredPartners.includes(activePartner)) return false;
+    const partnerTypes = [...new Set(masterData.filter(i => i.partner_name === activePartner).map(i => i.mpc_mp3))];
+    if (partnerTypes.length > 1 && (!activeType || activeType === "ALL")) return false;
+    return true;
+  }, [activePartner, activeBranch, activeType, isMPX, isAdminPartnerRole, profile?.partner_name, filteredPartners, masterData]);
 
   const availableTypes = useMemo(() => {
     if (!activePartner) return [];
@@ -1423,8 +1480,8 @@ export default function DashboardPage() {
                           {/* Sama persis dgn sub-menu V1 di atas. Control Center &
                               Pivot V2 hanya utk SPM (menampilkan data SEMUA partner). */}
                           <SNavItem icon={<PieChart size={13} />} label="Laporan P&L"        active={PNL_VIEWS_V2.has(view)}        onClick={() => navigate("summary-v2")} />
-                          {isSPM && <SNavItem icon={<Layers size={13} />} label="PNL Control Center" active={view === "control-center-v2"} onClick={() => navigate("control-center-v2")} />}
-                          {isSPM && <SNavItem icon={<Table2 size={13} />} label="Pivot P&L Summary"  active={view === "pivot-summary-v2"}  onClick={() => navigate("pivot-summary-v2")} />}
+                          {(isSPM || isAdminPartnerRole || isAdminRegionRole) && <SNavItem icon={<Layers size={13} />} label="PNL Control Center" active={view === "control-center-v2"} onClick={() => navigate("control-center-v2")} />}
+                          {(isSPM || isAdminPartnerRole || isAdminRegionRole) && <SNavItem icon={<Table2 size={13} />} label="Pivot P&L Summary"  active={view === "pivot-summary-v2"}  onClick={() => navigate("pivot-summary-v2")} />}
                           {/* BARU (permintaan user - "tambahkan satu Menu
                               MDI Dashboard ... dipakai utk analisis"): slide
                               per Partner per bulan (KPI score, leaderboard
@@ -1732,7 +1789,7 @@ export default function DashboardPage() {
                       Report" - kartu ini di Daftar Menu utama ketinggalan
                       waktu isAdminPartnerRole dibuka di sidebar/gate lain,
                       sekarang disamakan). */}
-                  {(isSPM || isMPX || isAdminArea || isAdminPartnerRole) && (
+                  {(isSPM || isMPX || isAdminArea || isAdminPartnerRole || isAdminRegionRole) && (
                     <DashCard icon={<PieChart size={20} />} title="MDI P&L Report"
                       desc="Laporan Pendapatan & Pengeluaran per Partner MDI."
                       tag="Baru" active={true} onClick={() => navigate("pnl-mpx-v2")} t={t} d={d}
@@ -1950,12 +2007,12 @@ export default function DashboardPage() {
             {view === "pivot-summary" && canMonitor && !isMPX && !viewUnderMaint && (
               <motion.div key="ps" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ duration: 0.18 }}>
                 <button className="back-btn" onClick={() => navigate("overview")} style={{ marginBottom: 22 }}><ChevronLeft size={15} /> Kembali ke Daftar Menu</button>
-                <PNLPivotSummary theme={theme} activeYear={activeYear} userRole={profile?.role} partnerName={isMPX ? profile?.partner_name : null} />
+                <PNLPivotSummary theme={theme} activeYear={activeYear} userRole={profile?.role} partnerName={isMPX ? profile?.partner_name : null} onOpenBranch={p => { setActivePartner(p.partner_name); setActiveBranch(p.branch_name); setActiveType(p.mpc_mp3); setActiveMonth(p.month); setView("summary"); }} />
               </motion.div>
             )}
 
             {/* ── PNL Control Center V2 (data pnl_reports_v2) ── */}
-            {view === "control-center-v2" && isSPM && (
+            {view === "control-center-v2" && (isSPM || isAdminPartnerRole || isAdminRegionRole) && (
               <motion.div key="cc2" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ duration: 0.18 }}>
                 <button className="back-btn" onClick={() => navigate("pnl-mpx-v2")} style={{ marginBottom: 22 }}><ChevronLeft size={15} /> Kembali ke MDI P&amp;L Report</button>
                 <PNLControlCenter
@@ -1968,10 +2025,10 @@ export default function DashboardPage() {
             )}
 
             {/* ── Pivot P&L Summary V2 (data pnl_reports_v2) ── */}
-            {view === "pivot-summary-v2" && isSPM && (
+            {view === "pivot-summary-v2" && (isSPM || isAdminPartnerRole || isAdminRegionRole) && (
               <motion.div key="ps2" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ duration: 0.18 }}>
                 <button className="back-btn" onClick={() => navigate("pnl-mpx-v2")} style={{ marginBottom: 22 }}><ChevronLeft size={15} /> Kembali ke MDI P&amp;L Report</button>
-                <PNLPivotSummary variant="v2" theme={theme} activeYear={activeYear} userRole={profile?.role} partnerName={null} />
+                <PNLPivotSummary variant="v2" theme={theme} activeYear={activeYear} userRole={profile?.role} partnerName={null} onOpenBranch={p => { setActivePartner(p.partner_name); setActiveBranch(p.branch_name); setActiveType(p.mpc_mp3); setActiveMonth(p.month); setView("summary-v2"); }} />
               </motion.div>
             )}
 
@@ -2126,13 +2183,13 @@ export default function DashboardPage() {
                   <AdminAreaMapping theme={theme} roleValue={umRole} roleOptions={USER_MGMT_ROLES} onRoleChange={setUmRole} />
                 ) : umRole === "admin_partner" ? (
                   <AdminLevelMapping theme={theme} roleValue={umRole} roleOptions={USER_MGMT_ROLES} onRoleChange={setUmRole}
-                    col="mdi" roleKey="admin_partner" label="Partner Level" maxSlots={6} searchPlaceholder="Cari nama Partner (MDI)..." />
+                    col="mdi" roleKey="admin_partner" label="Partner Level" maxSlots={10} searchPlaceholder="Cari nama Partner (MDI)..." />
                 ) : umRole === "admin_circle" ? (
                   <AdminLevelMapping theme={theme} roleValue={umRole} roleOptions={USER_MGMT_ROLES} onRoleChange={setUmRole}
                     col="circle" roleKey="admin_circle" label="Circle" maxSlots={10} />
                 ) : umRole === "admin_region" ? (
                   <AdminLevelMapping theme={theme} roleValue={umRole} roleOptions={USER_MGMT_ROLES} onRoleChange={setUmRole}
-                    col="region" roleKey="admin_region" label="Region Level" maxSlots={6} />
+                    col="region" roleKey="admin_region" label="Region Level" maxSlots={10} />
                 ) : (
                   <>
                     <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 20, flexWrap: "wrap" }}>
@@ -2195,7 +2252,7 @@ export default function DashboardPage() {
             )}
 
             {/* ── Landing "MPX P&L Report V2" — 3 modul yang sama dgn V1 ── */}
-            {view === "pnl-mpx-v2" && (isSPM || isMPX || isAdminArea || isAdminPartnerRole) && (
+            {view === "pnl-mpx-v2" && (isSPM || isMPX || isAdminArea || isAdminPartnerRole || isAdminRegionRole) && (
               <motion.div key="pnl-mpx-v2" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ duration: 0.18 }}>
                 <div style={{ borderRadius: 12, border: `1px solid ${t.line}`, background: t.surface, boxShadow: t.shadowSm, overflow: "hidden" }}>
                   <div style={{ padding: "24px 28px" }}>
@@ -2204,10 +2261,10 @@ export default function DashboardPage() {
                         { id: "summary-v2", icon: PieChart, label: "Laporan P&L",
                           desc: "Summary, Form Pendapatan, dan Form Pengeluaran versi ringkas (V2).", tag: "Profit & Loss",
                           accent: { color: d ? "#32BCAD" : "#1A9E90", bg: d ? "rgba(50,188,173,0.12)" : "rgba(50,188,173,0.08)", bd: d ? "rgba(50,188,173,0.30)" : "rgba(50,188,173,0.20)" } },
-                        isSPM && { id: "control-center-v2", icon: Layers, label: "PNL Control Center",
+                        (isSPM || isAdminPartnerRole || isAdminRegionRole) && { id: "control-center-v2", icon: Layers, label: "PNL Control Center",
                           desc: "Monitoring progres pengisian laporan V2 seluruh branch di wilayah Sumatera.", tag: "Monitoring",
                           accent: { color: "#ED1C24", bg: d ? "rgba(237,28,36,0.10)" : "rgba(237,28,36,0.06)", bd: d ? "rgba(237,28,36,0.26)" : "rgba(237,28,36,0.16)" } },
-                        isSPM && { id: "pivot-summary-v2", icon: Table2, label: "Pivot P&L Summary",
+                        (isSPM || isAdminPartnerRole || isAdminRegionRole) && { id: "pivot-summary-v2", icon: Table2, label: "Pivot P&L Summary",
                           desc: "Ringkasan REV, EXP, dan P/L V2 seluruh MDI per bulan dalam format pivot table.", tag: "Ringkasan",
                           accent: { color: d ? "#C49A00" : "#9A7400", bg: d ? "rgba(255,203,5,0.11)" : "rgba(255,203,5,0.09)", bd: d ? "rgba(255,203,5,0.28)" : "rgba(255,203,5,0.20)" } },
                         isTrueSPM && { id: DATA_PROVIDED_BULK_VIEW, icon: Upload, label: "Upload Data Provided",
@@ -2359,7 +2416,7 @@ export default function DashboardPage() {
                     Cabang dulu krn itu form ISIAN utk 1 partner/branch
                     spesifik, bukan laporan baca-saja. */}
                 {(!canPnl && view !== "summary-v2") ? (
-                  <PnlPickerPrompt t={t} d={d} isSPM={isSPM} isMPX={isMPX || isAdminArea || isAdminPartnerRole} isIOHAny={isIOHAny} iohLockedRegion={iohLockedRegion}
+                  <PnlPickerPrompt t={t} d={d} isSPM={isSPM} isMPX={isMPX || isAdminArea || isAdminPartnerRole || isAdminRegionRole} isIOHAny={isIOHAny} iohLockedRegion={iohLockedRegion}
                     regions={regions} filteredPartners={filteredPartners} availableTypes={availableTypes} availableBranches={availableBranches}
                     partnerOptionLabel={partnerOptionLabel}
                     activeRegion={activeRegion} setActiveRegion={setActiveRegion}
@@ -2485,7 +2542,7 @@ export default function DashboardPage() {
                         <AnimatePresence mode="wait">
                           {view === "summary-v2" && (
                             <motion.div key="sv2" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.13 }}>
-                              <FormSummaryV2 theme={theme} activeContext={{ branch: activeBranch, month: activeMonth, year: activeYear, mpxName: activePartner, mpxType }} partnerScope={filteredPartners} />
+                              <FormSummaryV2 theme={theme} activeContext={{ branch: activeBranch, month: activeMonth, year: activeYear, mpxName: activePartner, mpxType }} partnerScope={filteredPartners} canEdit={isMPX || isAdminArea || isSPM || isAdminPartnerRole} />
                             </motion.div>
                           )}
                           {view === "pendapatan-v2" && (

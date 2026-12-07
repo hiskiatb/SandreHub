@@ -5666,8 +5666,16 @@ export function getCategoryOptionsForRole(role) {
   // admin_partner, scoped via mf_dse_admin_partner_has_access_mc/_branch
   // - lihat migration allow_admin_partner_edit_dso_hoa_ar). admin_circle/
   // admin_region TETAP cuma "dse" (belum diminta, belum ada RLS tulisnya).
-  if (role === "admin_partner") return CATEGORY_OPTIONS.filter((o) => o.k !== "control-center");
-  if (role === "admin_circle" || role === "admin_region") return CATEGORY_OPTIONS.filter((o) => o.k === "dse");
+  // UPDATE (permintaan user - "control centernya bisa diakses sesuai
+  //   data yang bisa diakses oleh partner dan region, namun untuk
+  //   upload database dse hanya bisa oleh spmsumatera"): admin_partner/
+  //   admin_circle/admin_region SEKARANG dapat tab "control-center" juga
+  //   (view-only monitoring - datanya di-scope RLS ke partner/wilayah
+  //   masing2, lihat DSE_ControlCenter.jsx & migration
+  //   dse_prod_ar_distinct_mc_allow_admin_level). Sub-tab "Database DSE"
+  //   di dalamnya tetap dipaksa isSPM-only di render-nya sendiri.
+  if (role === "admin_partner") return CATEGORY_OPTIONS; // dse+dso+hoa+control-center (view-only)
+  if (role === "admin_circle" || role === "admin_region") return CATEGORY_OPTIONS.filter((o) => o.k === "dse" || o.k === "control-center");
   if (role === "spm_sumatera") return CATEGORY_OPTIONS; // SPM Sumatera: semua kategori termasuk Control Center
   return CATEGORY_OPTIONS.filter((o) => o.k !== "control-center"); // role lain yg lolos gate di page.jsx: semua KECUALI Control Center
 }
@@ -9431,26 +9439,43 @@ export default function DSE_ProdAR({ theme, profile, onBack, category = "dse", s
   // nunjukin/nyembunyiin pill-nya) + isSPM check di sini juga, biar ga
   // bisa diakses via URL/state manipulasi oleh role lain.
   if (category === "control-center") {
+    // UPDATE (permintaan user - "control centernya bisa diakses sesuai
+    // data yang bisa diakses oleh partner dan region, namun untuk upload
+    // database dse hanya bisa oleh spmsumatera, namun mereka bisa tracking
+    // mana yang belum isi dan pengisian hariannya"): tab "Monitoring"
+    // (DSE_ControlCenter) sekarang dibuka juga utk isAdminLevel
+    // (admin_partner/admin_circle/admin_region) - datanya OTOMATIS
+    // ke-filter cuma wilayah/partner mereka sendiri krn RLS di tabel
+    // mf_dse_database/mf_dse_prod_ar/mf_dse_info_periods & RPC
+    // mf_dse_prod_ar_distinct_mc sudah di-scope per role (lihat migration
+    // dse_prod_ar_distinct_mc_allow_admin_level). Tab "Database DSE"
+    // (upload/kelola roster DSE) TETAP khusus isSPM saja sesuai instruksi.
+    const canViewControlCenter = isSPM || isAdminLevel;
     return (
       <div style={{ fontFamily: FONT, color: t.hi }}>
-        {!isSPM ? (
+        {!canViewControlCenter ? (
           <div style={{ padding: 40, textAlign: "center", color: t.mid, fontSize: 13 }}>Fitur ini khusus untuk role SPM Sumatera.</div>
         ) : (
           <>
             {/* UPDATE (permintaan user - "buat dia di dalam menu control
                 center saja"): toggle sub-tab Monitoring / Database DSE,
-                di atas konten kategori Control Center. */}
-            <div style={{ display: "flex", gap: 6, marginBottom: 16 }}>
-              <button onClick={() => setCcSubTab("monitor")}
-                style={{ display: "flex", alignItems: "center", gap: 6, padding: "8px 14px", borderRadius: 9, border: `1px solid ${ccSubTab === "monitor" ? t.blue : t.inputBd}`, background: ccSubTab === "monitor" ? t.blueBg : t.inputBg, color: ccSubTab === "monitor" ? t.blue : t.mid, fontSize: 12.5, fontWeight: 600, cursor: "pointer", fontFamily: FONT }}>
-                <Layers size={14} /> Monitoring
-              </button>
-              <button onClick={() => setCcSubTab("database")}
-                style={{ display: "flex", alignItems: "center", gap: 6, padding: "8px 14px", borderRadius: 9, border: `1px solid ${ccSubTab === "database" ? t.blue : t.inputBd}`, background: ccSubTab === "database" ? t.blueBg : t.inputBg, color: ccSubTab === "database" ? t.blue : t.mid, fontSize: 12.5, fontWeight: 600, cursor: "pointer", fontFamily: FONT }}>
-                <Database size={14} /> Database DSE
-              </button>
-            </div>
-            {ccSubTab === "database" ? (
+                di atas konten kategori Control Center. Sub-tab "Database
+                DSE" cuma ditampilkan utk isSPM - admin_partner/circle/
+                region cuma lihat Monitoring (tracking pengisian), tidak
+                bisa upload/kelola roster DSE. */}
+            {isSPM && (
+              <div style={{ display: "flex", gap: 6, marginBottom: 16 }}>
+                <button onClick={() => setCcSubTab("monitor")}
+                  style={{ display: "flex", alignItems: "center", gap: 6, padding: "8px 14px", borderRadius: 9, border: `1px solid ${ccSubTab === "monitor" ? t.blue : t.inputBd}`, background: ccSubTab === "monitor" ? t.blueBg : t.inputBg, color: ccSubTab === "monitor" ? t.blue : t.mid, fontSize: 12.5, fontWeight: 600, cursor: "pointer", fontFamily: FONT }}>
+                  <Layers size={14} /> Monitoring
+                </button>
+                <button onClick={() => setCcSubTab("database")}
+                  style={{ display: "flex", alignItems: "center", gap: 6, padding: "8px 14px", borderRadius: 9, border: `1px solid ${ccSubTab === "database" ? t.blue : t.inputBd}`, background: ccSubTab === "database" ? t.blueBg : t.inputBg, color: ccSubTab === "database" ? t.blue : t.mid, fontSize: 12.5, fontWeight: 600, cursor: "pointer", fontFamily: FONT }}>
+                  <Database size={14} /> Database DSE
+                </button>
+              </div>
+            )}
+            {isSPM && ccSubTab === "database" ? (
               <SDP_DseDatabase theme={theme} profile={profile} />
             ) : (
               <DSE_ControlCenter theme={theme} profile={profile} />
@@ -10496,13 +10521,38 @@ export default function DSE_ProdAR({ theme, profile, onBack, category = "dse", s
                             <span style={{ fontSize: 10.5, color: t.lo }}>s.d.</span>
                             <input type="date" value={exportDailyTo} onChange={(e) => setExportDailyTo(e.target.value)} style={{ flex: 1, minWidth: 0, padding: "5px 6px", borderRadius: 6, border: `1px solid ${t.inputBd}`, background: t.inputBg, color: t.hi, fontSize: 11, fontFamily: FONT }} />
                           </div>
+                          <div style={{ display: "flex", alignItems: "center", gap: 6, marginBottom: 6 }}>
+                            <span style={{ fontSize: 10.5, color: t.lo, flexShrink: 0 }}>Daily FM</span>
+                            <input
+                              type="month"
+                              value={exportDailyFrom ? exportDailyFrom.slice(0, 7) : ""}
+                              onChange={(e) => {
+                                const m = e.target.value;
+                                if (!m) return;
+                                setExportDailyFrom(m + "-01");
+                                setExportDailyTo(endOfMonthISO(m));
+                              }}
+                              style={{ flex: 1, minWidth: 0, padding: "5px 6px", borderRadius: 6, border: `1px solid ${t.inputBd}`, background: t.inputBg, color: t.hi, fontSize: 11, fontFamily: FONT }}
+                            />
+                          </div>
+                          <div style={{ fontSize: 9.5, color: t.lo, marginBottom: 6 }}>Pilih bulan di atas utk otomatis isi rentang tanggal 1 s.d. akhir bulan itu.</div>
                           <div style={{ fontSize: 10, color: t.lo, marginBottom: 6 }}>Catatan: data harian utk Oktober 2026 belum tersedia.</div>
-                          <button onClick={handleExportDailyRange} disabled={exportingDailyRange} style={{ width: "100%", display: "flex", alignItems: "center", justifyContent: "center", gap: 6, padding: "7px 10px", borderRadius: 7, border: "none", background: t.teal, color: "#fff", fontSize: 11.5, fontWeight: 700, cursor: exportingDailyRange ? "default" : "pointer", fontFamily: FONT, opacity: exportingDailyRange ? 0.6 : 1 }}>
-                            {exportingDailyRange ? <Loader2 size={12} className="spin" /> : <FileDown size={12} />} Export Data Harian
-                          </button>
-                          <button onClick={handleExportDailyPivot} disabled={exportingDailyPivot} style={{ width: "100%", display: "flex", alignItems: "center", justifyContent: "center", gap: 6, padding: "7px 10px", borderRadius: 7, border: "none", background: t.teal, color: "#fff", fontSize: 11.5, fontWeight: 700, cursor: exportingDailyPivot ? "default" : "pointer", fontFamily: FONT, opacity: exportingDailyPivot ? 0.6 : 1, marginTop: 6 }}>
-                            {exportingDailyPivot ? <Loader2 size={12} className="spin" /> : <FileDown size={12} />} Export Per Tanggal (Kolom 1 NOV, 2 NOV, ...)
-                          </button>
+                          <div style={{ marginBottom: 10 }}>
+                            <button onClick={handleExportDailyRange} disabled={exportingDailyRange} style={{ width: "100%", display: "flex", alignItems: "center", justifyContent: "center", gap: 6, padding: "7px 10px", borderRadius: 7, border: "none", background: t.teal, color: "#fff", fontSize: 11.5, fontWeight: 700, cursor: exportingDailyRange ? "default" : "pointer", fontFamily: FONT, opacity: exportingDailyRange ? 0.6 : 1 }}>
+                              {exportingDailyRange ? <Loader2 size={12} className="spin" /> : <FileDown size={12} />} Export Data Harian
+                            </button>
+                            <div style={{ fontSize: 9.5, color: t.lo, marginTop: 4, lineHeight: 1.4 }}>
+                              Format panjang: 1 baris per DSE PER TANGGAL. Cocok dibuka di Excel/PivotTable sendiri atau diolah lebih lanjut.
+                            </div>
+                          </div>
+                          <div>
+                            <button onClick={handleExportDailyPivot} disabled={exportingDailyPivot} style={{ width: "100%", display: "flex", alignItems: "center", justifyContent: "center", gap: 6, padding: "7px 10px", borderRadius: 7, border: "none", background: t.teal, color: "#fff", fontSize: 11.5, fontWeight: 700, cursor: exportingDailyPivot ? "default" : "pointer", fontFamily: FONT, opacity: exportingDailyPivot ? 0.6 : 1 }}>
+                              {exportingDailyPivot ? <Loader2 size={12} className="spin" /> : <FileDown size={12} />} Export Per Tanggal
+                            </button>
+                            <div style={{ fontSize: 9.5, color: t.lo, marginTop: 4, lineHeight: 1.4 }}>
+                              Format pivot: 1 baris per DSE, tiap TANGGAL jadi kolom sendiri + total periode. Langsung siap dibaca, sudah dipecah 5 sheet (SP/FWA/Voucher/Saldo/Total Penjualan).
+                            </div>
+                          </div>
                         </div>
                       </>
                     )}

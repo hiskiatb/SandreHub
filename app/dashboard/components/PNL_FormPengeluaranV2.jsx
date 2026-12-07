@@ -1435,7 +1435,20 @@ export default function PNL_FormPengeluaranV2({ theme, profile, activeContext, c
                 </div>
               ) : (
                 <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-                  {showDepoManager && (
+                  {/* FIX (permintaan user - "masih belum tampil, harus scroll
+                      dulu"): modal ini sebelumnya dirender INLINE di dalam
+                      <motion.div> (framer-motion, utk transisi ganti tab) -
+                      motion.div selalu menyetel inline style `transform` di
+                      elemen-nya (walau cuma animasi opacity), yg bikin
+                      elemen itu jadi "containing block" baru utk child
+                      position:fixed di dalamnya. Akibatnya overlay
+                      position:fixed:inset:0 di sini TIDAK lagi menutupi
+                      viewport sungguhan - cuma menutupi kotak motion.div
+                      tsb, jadi modal "ketarik" ikut posisi scroll halaman
+                      & footer-nya kepotong di luar layar. Fix: render lewat
+                      createPortal ke document.body, keluar total dari
+                      hierarki motion.div manapun. */}
+                  {showDepoManager && typeof document !== "undefined" && createPortal(
                     <div
                       onClick={() => setShowDepoManager(false)}
                       style={{ position: "fixed", inset: 0, zIndex: 9100, background: "rgba(0,0,0,0.55)", display: "flex", alignItems: "center", justifyContent: "center", padding: 16 }}
@@ -1443,7 +1456,8 @@ export default function PNL_FormPengeluaranV2({ theme, profile, activeContext, c
                       <div onClick={(e) => e.stopPropagation()} style={{ width: "100%", maxWidth: 980, maxHeight: "88vh", overflowY: "auto", borderRadius: 16, boxShadow: "0 24px 60px rgba(0,0,0,0.45)" }}>
                         <PNL_DepoManager t={t} d={d} partnerName={partnerName} depos={depos} depoMcRows={depoMcRows} mcList={mcList} editable={editable} onChanged={loadMaster} contextBranch={contextBranch} onClose={() => setShowDepoManager(false)} />
                       </div>
-                    </div>
+                    </div>,
+                    document.body
                   )}
                   {depoNeedsMc && (
                     <div style={{ fontSize: 13, color: t.amber, background: t.amberBg, border: `1px solid ${t.amberBd}`, borderRadius: 10, padding: "12px 16px", fontWeight: 600 }}>
@@ -1521,7 +1535,20 @@ export default function PNL_FormPengeluaranV2({ theme, profile, activeContext, c
                 // lega skrg krn kartu per-entitas di bawah sudah WRAP
                 // otomatis, tidak lagi melebar terus sesuai jumlah entitas.
                 <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-                  {showDepoManager && (
+                  {/* FIX (permintaan user - "masih belum tampil, harus scroll
+                      dulu"): modal ini sebelumnya dirender INLINE di dalam
+                      <motion.div> (framer-motion, utk transisi ganti tab) -
+                      motion.div selalu menyetel inline style `transform` di
+                      elemen-nya (walau cuma animasi opacity), yg bikin
+                      elemen itu jadi "containing block" baru utk child
+                      position:fixed di dalamnya. Akibatnya overlay
+                      position:fixed:inset:0 di sini TIDAK lagi menutupi
+                      viewport sungguhan - cuma menutupi kotak motion.div
+                      tsb, jadi modal "ketarik" ikut posisi scroll halaman
+                      & footer-nya kepotong di luar layar. Fix: render lewat
+                      createPortal ke document.body, keluar total dari
+                      hierarki motion.div manapun. */}
+                  {showDepoManager && typeof document !== "undefined" && createPortal(
                     <div
                       onClick={() => setShowDepoManager(false)}
                       style={{ position: "fixed", inset: 0, zIndex: 9100, background: "rgba(0,0,0,0.55)", display: "flex", alignItems: "center", justifyContent: "center", padding: 16 }}
@@ -1529,7 +1556,8 @@ export default function PNL_FormPengeluaranV2({ theme, profile, activeContext, c
                       <div onClick={(e) => e.stopPropagation()} style={{ width: "100%", maxWidth: 980, maxHeight: "88vh", overflowY: "auto", borderRadius: 16, boxShadow: "0 24px 60px rgba(0,0,0,0.45)" }}>
                         <PNL_DepoManager t={t} d={d} partnerName={partnerName} depos={depos} depoMcRows={depoMcRows} mcList={mcList} editable={editable} onChanged={loadMaster} contextBranch={contextBranch} onClose={() => setShowDepoManager(false)} />
                       </div>
-                    </div>
+                    </div>,
+                    document.body
                   )}
                   {depoNeedsMc && (
                     <div style={{ fontSize: 13, color: t.amber, background: t.amberBg, border: `1px solid ${t.amberBd}`, borderRadius: 10, padding: "12px 16px", fontWeight: 600 }}>

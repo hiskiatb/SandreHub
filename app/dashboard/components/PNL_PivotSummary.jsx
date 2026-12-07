@@ -501,7 +501,7 @@ function Th({ children, align = "left", style, t }) {
   );
 }
 
-function MonthCell({ md, label, setTooltip, t, partner, grand }) {
+function MonthCell({ md, label, setTooltip, t, partner, grand, onDrill }) {
   const empty = !md || (md.rev === 0 && md.exp === 0);
   if (empty && !partner && !grand) {
     return (
@@ -517,8 +517,10 @@ function MonthCell({ md, label, setTooltip, t, partner, grand }) {
       background: partner ? t.hover : undefined,
       borderTop:    grand   ? `1px solid ${t.line}` : undefined,
       borderBottom: partner ? `1px solid ${t.line}` : undefined,
-      cursor: "help",
+      cursor: onDrill ? "pointer" : "help",
     }}
+      onClick={onDrill}
+      title={onDrill ? "Klik untuk buka laporan sumber angka ini" : undefined}
       onMouseEnter={e => setTooltip({ x: e.clientX, y: e.clientY, rev, exp, label })}
       onMouseMove={e => setTooltip(tt => tt ? { ...tt, x: e.clientX, y: e.clientY } : null)}
       onMouseLeave={() => setTooltip(null)}>
@@ -575,7 +577,7 @@ function Seg({ children, active, onClick, t }) {
 // tabel pnl_reports_v2 (REV = Margin Penjualan + Di Luar Template + Data
 // Provided, EXP = total Form Pengeluaran V2) dan "Export Detail Form"
 // memakai katalog item V2.
-export default function PNL_PivotSummary({ theme, activeYear, userRole, partnerName, variant = "v1" }) {
+export default function PNL_PivotSummary({ theme, activeYear, userRole, partnerName, variant = "v1", onOpenBranch }) {
   const isV2 = variant === "v2";
   const d = theme === "dark";
   const t = tk(d);
@@ -1477,7 +1479,19 @@ export default function PNL_PivotSummary({ theme, activeYear, userRole, partnerN
                             </div>
                           </td>
                           <td style={{ padding: "9px 12px" }}><TypePill mpc={b.mpc} t={t} isV2={isV2} /></td>
-                          {activeMths.map(m => <MonthCell key={m} md={b.months[m]} label={`${b.branch} · ${m}`} setTooltip={setTooltip} t={t} />)}
+                          {activeMths.map(m => {
+                        const hasData = b.months[m] && (b.months[m].rev !== 0 || b.months[m].exp !== 0);
+                        return (
+                          <MonthCell key={m} md={b.months[m]} label={`${b.branch} · ${m}`} setTooltip={setTooltip} t={t}
+                            onDrill={hasData && onOpenBranch ? () => onOpenBranch({
+                              partner_name: g.partner, branch_name: b.branch, mpc_mp3: b.mpc,
+                              // normalisasi "OKTOBER" (MONTHS_FULL di file ini) -> "Oktober"
+                              // (Titlecase dipakai activeMonth di page.jsx)
+                              month: m.charAt(0) + m.slice(1).toLowerCase(),
+                              year: activeYear,
+                            }) : undefined} />
+                        );
+                      })}
                           <YTDCell rev={yt.rev} exp={yt.exp} label={`${b.branch} · YTD`} setTooltip={setTooltip} t={t} />
                         </tr>
                       );
@@ -1514,7 +1528,7 @@ export default function PNL_PivotSummary({ theme, activeYear, userRole, partnerN
       </div>
 
       <div style={{ marginTop: 12, fontSize: 11.5, color: t.mute2, display: "flex", flexWrap: "wrap", gap: 12 }}>
-        <span>Sumber: <span style={{ color: t.mute }}>pnl_reports</span></span>
+        <span>Sumber: <span style={{ color: t.mute }}>{isV2 ? "pnl_reports_v2" : "pnl_reports"}</span></span>
         <span>Tahun {activeYear}</span>
         {lockedPartner && <span style={{ color: t.tealTx }}>Akses dibatasi ke {lockedPartner}</span>}
         <span>Nilai disingkat (rb · Jt · M) — hover untuk nilai lengkap</span>

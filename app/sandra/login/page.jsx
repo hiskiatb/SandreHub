@@ -201,15 +201,36 @@ function SandraLoginInner() {
       // total & diam2 (ketangkep try/catch luar, keliatan cuma "Terjadi
       // gangguan pada sistem"). Sekarang dibungkus try/catch biasa -
       // best-effort, tidak boleh gagalkan login kalau RPC ini error.
-      try { await supabase.rpc("mf_dse_admin_mc_login_apply", { p_email: email }); } catch { /* best-effort */ }
       // UPDATE (permintaan user - "tambahkan untuk Admin Area"): dipanggil
       // best-effort juga - no-op (applied:false) kalau email ini bukan
       // Admin Area, jadi aman dipanggil berdampingan dgn apply Admin MC
-      // di atas tanpa perlu tau persis `detected.source`-nya duluan.
+      // di bawah tanpa perlu tau persis `detected.source`-nya duluan.
+      //
+      // FIX URUTAN (ditemukan saat audit menyeluruh admin_partner/
+      // admin_region - permintaan user "coba check sekali lagi fitur2 di
+      // admin region dan partner apakah sudah berjalan sempurna"): semua
+      // RPC *_login_apply di bawah ini upsert ke KOLOM YANG SAMA
+      // (profiles.partner_name & profiles.role) - siapa yg dipanggil
+      // PALING TERAKHIR itu yg "menang" & menimpa nilai sebelumnya. Urutan
+      // lama (mc, area, partner, circle, region) bikin akun dgn role
+      // geografis (area/circle/region) yg JUGA punya role mc/partner
+      // (akun dobel-role, mis. mc+area atau partner+region) berakhir dgn
+      // profiles.partner_name berisi daftar BRANCH/REGION, BUKAN nama
+      // Partner/mdi asli - padahal partner_name dipakai di banyak tempat
+      // (canPnl, PayoutTracker, dll di dashboard) sbg "partner tunggal
+      // milik user ini". Ditemukan nyata di 6+ akun produksi kombinasi
+      // mc+area & 1 akun admin_partner+admin_region (test) - bikin Form
+      // Pendapatan/Pengeluaran V2 macet selamanya di layar "Memuat tab
+      // laporan...". Fix: role GEOGRAFIS (area/circle/region) dipanggil
+      // DULU, baru mc/partner TERAKHIR - supaya identitas partner/mdi
+      // selalu menang kalau akunnya dobel-role. Urutan ini WAJIB sama
+      // persis dgn re-sync effect di app/dashboard/page.jsx - jangan
+      // diubah salah satu saja.
       try { await supabase.rpc("mf_dse_admin_area_login_apply", { p_email: email }); } catch { /* best-effort */ }
-      try { await supabase.rpc("mf_dse_admin_partner_login_apply", { p_email: email }); } catch { /* best-effort */ }
       try { await supabase.rpc("mf_dse_admin_circle_login_apply", { p_email: email }); } catch { /* best-effort */ }
       try { await supabase.rpc("mf_dse_admin_region_login_apply", { p_email: email }); } catch { /* best-effort */ }
+      try { await supabase.rpc("mf_dse_admin_mc_login_apply", { p_email: email }); } catch { /* best-effort */ }
+      try { await supabase.rpc("mf_dse_admin_partner_login_apply", { p_email: email }); } catch { /* best-effort */ }
       router.refresh();
       // Tampilkan animasi sukses dulu (permintaan user - "saat otp cocok
       // dan berhasil masuk buat animasi yang sangat bagus"), baru redirect

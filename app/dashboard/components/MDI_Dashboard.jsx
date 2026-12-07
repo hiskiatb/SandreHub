@@ -560,7 +560,28 @@ export default function MDI_Dashboard({ theme, profile, masterData }) {
         let scoped = built;
         if (!hasRole(profile, "admin_circle")) {
           if (hasRole(profile, "admin_region")) {
-            const targetRegions = String(profile?.partner_name || "").split(",").map((r) => r.toUpperCase().trim()).filter(Boolean);
+            // FIX (ditemukan saat audit menyeluruh admin_partner/admin_region
+            // - permintaan user "coba check sekali lagi fitur2 di admin
+            // region dan partner apakah sudah berjalan sempurna"): dulu
+            // dipakai profiles.partner_name (di-split koma) sbg daftar
+            // region. Utk akun yg JUGA punya role identitas (admin_mc/
+            // admin_partner) di luar admin_region, profiles.partner_name
+            // bisa ketimpa nilai Partner/mdi (lihat catatan panjang di
+            // app/dashboard/page.jsx soal urutan login_apply) - bukan lagi
+            // daftar region. Sekarang pakai RPC
+            // mf_dse_admin_region_my_regions() yg resolve LANGSUNG dari
+            // tabel mapping admin_region via email, independen dari
+            // profiles.partner_name - jadi aman dipakai akun dobel-role
+            // kombinasi apapun.
+            let targetRegions = [];
+            try {
+              const { data } = await supabase.rpc("mf_dse_admin_region_my_regions");
+              targetRegions = (data || []).map((r) => String(r).toUpperCase().trim()).filter(Boolean);
+            } catch { /* fallback di bawah */ }
+            if (!targetRegions.length) {
+              // fallback best-effort kalau RPC gagal/belum ada
+              targetRegions = String(profile?.partner_name || "").split(",").map((r) => r.toUpperCase().trim()).filter(Boolean);
+            }
             if (targetRegions.length) {
               scoped = scoped.filter((sl) => {
                 const match = (masterData || []).find((m) => normalizeName(m.partner_name) === normalizeName(sl.partner));
@@ -569,7 +590,18 @@ export default function MDI_Dashboard({ theme, profile, masterData }) {
               });
             }
           } else if (hasRole(profile, "admin_partner")) {
-            const targetPartners = String(profile?.partner_name || "").split(",").map((p) => normalizeName(p.trim())).filter(Boolean);
+            // FIX - sama spt di atas: pakai RPC mf_dse_admin_partner_my_mdis()
+            // (resolve LANGSUNG dari mapping admin_partner via email,
+            // support multi-mdi) menggantikan profiles.partner_name yg bisa
+            // ketimpa utk akun dobel-role.
+            let targetPartners = [];
+            try {
+              const { data } = await supabase.rpc("mf_dse_admin_partner_my_mdis");
+              targetPartners = (data || []).map((p) => normalizeName(String(p).trim())).filter(Boolean);
+            } catch { /* fallback di bawah */ }
+            if (!targetPartners.length) {
+              targetPartners = String(profile?.partner_name || "").split(",").map((p) => normalizeName(p.trim())).filter(Boolean);
+            }
             if (targetPartners.length) {
               scoped = scoped.filter((sl) => targetPartners.includes(normalizeName(sl.partner)));
             }
