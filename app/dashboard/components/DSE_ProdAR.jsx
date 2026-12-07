@@ -7062,6 +7062,21 @@ export default function DSE_ProdAR({ theme, profile, onBack, category = "dse", s
             g.totalDibayar += paid;
           });
         }
+        // BUG FIX (permintaan user - "banyak yang melaporkan piutang
+        // mereka menjadi 0"): `g.tunggakan` di bawah (blok query
+        // mf_dse_prod_ar) masih diisi dari kolom cache LAMA `ar_piutang`
+        // yg (persis spt catatan di atas) "jarang akurat" - dicek ke DB,
+        // dari 29.522 baris mf_dse_prod_ar cuma 135 yg nilainya != 0,
+        // sisanya 0. Fix SORT (`rankSortValue`, lihat komentar di bawah)
+        // SUDAH pindah ke sumber baru (totalPiutang-totalDibayar), tapi
+        // nilai yg DITAMPILKAN di kartu leaderboard & StatTile "Sisa
+        // Piutang" (r.tunggakan/mcSummary.tunggakan) kelewatan - masih
+        // baca `g.tunggakan` lama, jadi kelihatan Rp 0 padahal
+        // totalPiutang/totalDibayar di baris tabel yg sama sudah benar.
+        // Set g.tunggakan DI SINI dari sumber yg sama persis dgn kolom
+        // tabel, SEBELUM blok mf_dse_prod_ar di bawah berjalan (supaya
+        // tidak ada lagi assignment lama yg menimpanya balik ke cache).
+        Object.values(byGroup).forEach((g) => { g.tunggakan = g.totalPiutang - g.totalDibayar; });
       }
       let prodRowsForAsOf = [];
       if (codes.length) {
@@ -7083,7 +7098,12 @@ export default function DSE_ProdAR({ theme, profile, onBack, category = "dse", s
           g.qtySp += fRaw(p.qty_sp); g.nilaiSp += fRaw(p.nilai_sp); g.nilaiFwa += fRaw(p.nilai_fwa);
           g.qtyVoucher += fRaw(p.qty_voucher); g.nilaiVoucher += fRaw(p.nilai_voucher);
           g.nilaiSaldo += fRaw(p.nilai_saldo);
-          g.tunggakan = isRangeMode ? fRaw(p.ar_piutang) : (g.tunggakan + fRaw(p.ar_piutang)); // range: baris terakhir menang (saldo, bukan kumulatif)
+          // BUG FIX (lihat catatan panjang di blok fetch ar_piutang_items
+          // di atas): g.tunggakan SUDAH diisi dari sumber baru yg akurat
+          // (totalPiutang-totalDibayar) kalau tab === "ar" - baris cache
+          // lama `p.ar_piutang` di sini TIDAK dipakai lagi (dibiarkan
+          // commented sbg jejak, bukan dihapus total, krn field ini masih
+          // dikirim query di atas & mungkin berguna utk debug manual).
         });
         // BARU (permintaan user - "Total Penjualan (SP+VC+Saldo) hitung
         // sampai dengan tanggal data S100 yang sudah diupload"): simpan
