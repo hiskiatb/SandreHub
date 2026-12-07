@@ -1463,7 +1463,14 @@ export default function DashboardPage() {
                       Level") + SPM (mengisi "Data Provided Area Level") -
                       jadi gate-nya isSPM || isMPX || isAdminArea, bukan
                       exclude seperti V1. */}
-                  {(isSPM || isMPX || isAdminArea || isAdminPartnerRole) && (
+                  {/* REVERT (permintaan user - "jangan tidak boleh harusnya
+                      baik dari ui juga tidak boleh, admin partner yang bisa,
+                      dan admin region [juga tidak boleh]"): admin_area &
+                      admin_region sebelumnya ikut dibukakan akses PNL V2 di
+                      sini - sekarang DITUTUP lagi dari UI (bukan cuma RLS),
+                      HANYA admin_partner (+ isMPX/isSPM, audiens asli modul
+                      ini) yg boleh akses MDI P&L Report V2. */}
+                  {(isSPM || isMPX || isAdminPartnerRole) && (
                     <>
                       <div style={{ display: "flex", alignItems: "center", gap: 2 }}>
                         <button onClick={() => navigate("pnl-mpx-v2")} className={`snav${(view === "pnl-mpx-v2" || PNL_MPX_V2_VIEWS.has(view)) ? " active" : ""}`} style={{ flex: 1 }}>
@@ -1789,7 +1796,9 @@ export default function DashboardPage() {
                       Report" - kartu ini di Daftar Menu utama ketinggalan
                       waktu isAdminPartnerRole dibuka di sidebar/gate lain,
                       sekarang disamakan). */}
-                  {(isSPM || isMPX || isAdminArea || isAdminPartnerRole || isAdminRegionRole) && (
+                  {/* REVERT (permintaan user - admin_area & admin_region
+                      TIDAK BOLEH akses PNL V2 dari UI, hanya admin_partner). */}
+                  {(isSPM || isMPX || isAdminPartnerRole) && (
                     <DashCard icon={<PieChart size={20} />} title="MDI P&L Report"
                       desc="Laporan Pendapatan & Pengeluaran per Partner MDI."
                       tag="Baru" active={true} onClick={() => navigate("pnl-mpx-v2")} t={t} d={d}
@@ -2252,7 +2261,9 @@ export default function DashboardPage() {
             )}
 
             {/* ── Landing "MPX P&L Report V2" — 3 modul yang sama dgn V1 ── */}
-            {view === "pnl-mpx-v2" && (isSPM || isMPX || isAdminArea || isAdminPartnerRole || isAdminRegionRole) && (
+            {/* REVERT (permintaan user - admin_area & admin_region TIDAK
+                BOLEH akses view PNL V2, hanya admin_partner). */}
+            {view === "pnl-mpx-v2" && (isSPM || isMPX || isAdminPartnerRole) && (
               <motion.div key="pnl-mpx-v2" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ duration: 0.18 }}>
                 <div style={{ borderRadius: 12, border: `1px solid ${t.line}`, background: t.surface, boxShadow: t.shadowSm, overflow: "hidden" }}>
                   <div style={{ padding: "24px 28px" }}>
@@ -2416,7 +2427,10 @@ export default function DashboardPage() {
                     Cabang dulu krn itu form ISIAN utk 1 partner/branch
                     spesifik, bukan laporan baca-saja. */}
                 {(!canPnl && view !== "summary-v2") ? (
-                  <PnlPickerPrompt t={t} d={d} isSPM={isSPM} isMPX={isMPX || isAdminArea || isAdminPartnerRole || isAdminRegionRole} isIOHAny={isIOHAny} iohLockedRegion={iohLockedRegion}
+                  // REVERT (permintaan user): admin_area & admin_region dicopot
+                  // dari sini juga - jangan sampai PnlPickerPrompt tetap
+                  // menampilkan UI "isMPX-style" utk mereka.
+                  <PnlPickerPrompt t={t} d={d} isSPM={isSPM} isMPX={isMPX || isAdminPartnerRole} isIOHAny={isIOHAny} iohLockedRegion={iohLockedRegion}
                     regions={regions} filteredPartners={filteredPartners} availableTypes={availableTypes} availableBranches={availableBranches}
                     partnerOptionLabel={partnerOptionLabel}
                     activeRegion={activeRegion} setActiveRegion={setActiveRegion}
@@ -2542,7 +2556,10 @@ export default function DashboardPage() {
                         <AnimatePresence mode="wait">
                           {view === "summary-v2" && (
                             <motion.div key="sv2" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.13 }}>
-                              <FormSummaryV2 theme={theme} activeContext={{ branch: activeBranch, month: activeMonth, year: activeYear, mpxName: activePartner, mpxType }} partnerScope={filteredPartners} canEdit={isMPX || isAdminArea || isSPM || isAdminPartnerRole} />
+                              {/* REVERT (permintaan user): admin_area & admin_region TIDAK
+                                  dapat hak edit Summary V2 lagi - hanya
+                                  isMPX/isSPM/admin_partner. */}
+                              <FormSummaryV2 theme={theme} activeContext={{ branch: activeBranch, month: activeMonth, year: activeYear, mpxName: activePartner, mpxType }} partnerScope={filteredPartners} canEdit={isMPX || isSPM || isAdminPartnerRole} />
                             </motion.div>
                           )}
                           {view === "pendapatan-v2" && (
@@ -2552,7 +2569,9 @@ export default function DashboardPage() {
                                 profile={profile}
                                 setIsFormDirty={isReadOnly ? undefined : setFormDirty}
                                 readOnly={isReadOnly}
-                                canEditPendapatan={isMPX || isAdminArea || isSPM || isAdminPartnerRole}
+                                // REVERT (permintaan user): admin_area & admin_region TIDAK
+                                // boleh edit Form Pendapatan V2 lagi.
+                                canEditPendapatan={isMPX || isSPM || isAdminPartnerRole}
                                 activeContext={{ branch: activeBranch, month: activeMonth, year: activeYear, mpxName: activePartner, mpxType }}
                                 masterData={masterData}
                                 showRegionPicker={isSPM || isIOHAny}
@@ -2596,7 +2615,9 @@ export default function DashboardPage() {
                                 profile={profile}
                                 setIsFormDirty={isReadOnly ? undefined : setFormDirty}
                                 readOnly={isReadOnly}
-                                canEdit={isMPX || isAdminArea || isSPM || isAdminPartnerRole}
+                                // REVERT (permintaan user): admin_area & admin_region TIDAK
+                                // boleh edit Form Pengeluaran V2 lagi.
+                                canEdit={isMPX || isSPM || isAdminPartnerRole}
                                 activeContext={{ branch: activeBranch, month: activeMonth, year: activeYear, mpxName: activePartner, mpxType }}
                                 areaOptions={availableBranches}
                                 onAreaChange={isReadOnly ? undefined : setActiveBranch}
