@@ -3722,7 +3722,7 @@ function ArPiutangInput({ t, dseCode, dseCode3id, dseName, mc, branch, entryDate
     </>
   );
 }
-function DseInputRow({ t, isCardView, dse, entry, onEntryChange, onIdentityChange, identityEdit, onSave, saving, dirty, prevOutstanding, audit, onShowHistory, readOnly, isAdminAreaRole = false, infoPeriodsByDse, mode, rank, isToday, entryDate, onPickDate, onSwitchPeriodMode, onDailyFloorPrev, periodMode, periodSubtitle, profile, arMonth, runGuarded, statusEvents, hiddenCols = {}, loadingDse, dailyDisabled = false, autoOpenCode, onAutoOpenHandled, sellinUpload, sellinUploadAvailable, sellinAppAsOfTotal, sellinAppAsOfSp, sellinAppAsOfVou, sellinAppAsOfSaldo, compareRoster }) {
+function DseInputRow({ t, isCardView, dse, entry, onEntryChange, onIdentityChange, identityEdit, onSave, saving, dirty, prevOutstanding, audit, onShowHistory, readOnly, isAdminAreaRole = false, infoPeriodsByDse, mode, rank, isToday, entryDate, onPickDate, onSwitchPeriodMode, onDailyFloorPrev, onMonthShift, periodMode, periodSubtitle, profile, arMonth, runGuarded, statusEvents, hiddenCols = {}, loadingDse, dailyDisabled = false, autoOpenCode, onAutoOpenHandled, sellinUpload, sellinUploadAvailable, sellinAppAsOfTotal, sellinAppAsOfSp, sellinAppAsOfVou, sellinAppAsOfSaldo, compareRoster }) {
   // UPDATE (permintaan user - "pisahkan data ar dse dan penjualan dse ke
   // menu terpisah"): 1 komponen yg sama dipakai utk 2 menu terpisah -
   // mode="sales" (tab "Penjualan DSE": SP/Voucher/Saldo/Total) & mode="ar"
@@ -3884,6 +3884,83 @@ function DseInputRow({ t, isCardView, dse, entry, onEntryChange, onIdentityChang
   // dipakai di footer tab Informasi DSE & kolom Total desktop) dihapus -
   // prop `audit` sendiri dibiarkan ada (dipanggil dari induk) tapi sudah
   // tidak dirender di mana pun.
+
+  // BARU (permintaan user 2026-12-09 - "khusus untuk november dia bisa
+  // put qty nya di full month jadi bukan di daily khusus untuk november,
+  // kecuali untuk yang desember dia daily"): Qty SP November 2026 TIDAK
+  // bisa direkonstruksi per-tanggal (Nilai SP historisnya sudah tersebar
+  // di 15-23+ baris/hari per DSE, SEBELUM Qty SP jadi wajib - menulis 1
+  // angka ke salah satu hari itu akan menimpa/korup data hari lain, persis
+  // masalah yg sudah dijelaskan utk Nilai SP di renderMoneyTab). Jadi
+  // KHUSUS arMonth "2026-11", mode Full Month tab SP menyediakan 1 input
+  // TOTAL BULANAN tersendiri, disimpan ke tabel TERPISAH
+  // `mf_dse_qty_sp_monthly_override` (bukan menimpa qty_sp harian di
+  // mf_dse_prod_ar) - murni pelengkap pelaporan total bulan itu. Desember
+  // & bulan lain TIDAK kena (showNovQtyOverride false), tetap wajib lewat
+  // Daily seperti biasa (qty sudah diwajibkan saat simpan per-hari).
+  const NOV_QTY_OVERRIDE_MONTH = "2026-11";
+  const showNovQtyOverride = periodMode === "bulan" && arMonth === NOV_QTY_OVERRIDE_MONTH;
+  const [novQtyDraft, setNovQtyDraft] = useState("");
+  const [novQtyLoaded, setNovQtyLoaded] = useState(false);
+  const [novQtySaving, setNovQtySaving] = useState(false);
+  const [novQtySavedOk, setNovQtySavedOk] = useState(false);
+  const [novQtyErr, setNovQtyErr] = useState("");
+  useEffect(() => {
+    if (!showNovQtyOverride || !cardOpen) return;
+    let cancelled = false;
+    setNovQtyLoaded(false);
+    setNovQtyErr("");
+    setNovQtySavedOk(false);
+    (async () => {
+      try {
+        const { data, error } = await supabase
+          .from("mf_dse_qty_sp_monthly_override")
+          .select("qty_sp")
+          .eq("dse_code", dse.dse_code)
+          .eq("month", NOV_QTY_OVERRIDE_MONTH)
+          .maybeSingle();
+        if (cancelled) return;
+        if (error) throw error;
+        // Prioritas: angka yg sudah pernah disimpan di tabel override. Kalau
+        // belum pernah (data?.qty_sp null) tapi entry agregat (e.qty_sp)
+        // kebetulan sudah >0 (mis. dari sumber lain), pakai itu sbg draft
+        // awal biar ga keliatan kosong padahal sebenarnya ada nilainya.
+        const initial = data?.qty_sp != null ? data.qty_sp : (fRaw(e.qty_sp) > 0 ? fRaw(e.qty_sp) : "");
+        setNovQtyDraft(initial === "" ? "" : String(initial));
+      } catch (err) {
+        if (!cancelled) setNovQtyErr(err.message || "Gagal memuat Qty SP tersimpan");
+      } finally {
+        if (!cancelled) setNovQtyLoaded(true);
+      }
+    })();
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showNovQtyOverride, cardOpen, dse.dse_code]);
+  const saveNovQtyOverride = async () => {
+    const val = fRaw(novQtyDraft);
+    if (!(val > 0)) { setNovQtyErr("Isi Qty SP lebih dari 0 dulu"); return; }
+    setNovQtySaving(true); setNovQtyErr(""); setNovQtySavedOk(false);
+    try {
+      const { data: authData } = await supabase.auth.getUser();
+      const { error } = await supabase
+        .from("mf_dse_qty_sp_monthly_override")
+        .upsert(
+          { dse_code: dse.dse_code, mc: dse.mc, month: NOV_QTY_OVERRIDE_MONTH, qty_sp: val, updated_by: authData?.user?.id || null, updated_at: new Date().toISOString() },
+          { onConflict: "dse_code,month" }
+        );
+      if (error) throw error;
+      // Angka Total Qty SP di roster (kolom "Total Qty SP") langsung ikut
+      // ter-update tanpa perlu reload halaman - `e.qty_sp` di mode Full
+      // Month ini murni dipakai utk TAMPILAN (lihat DseInputRow), bukan
+      // ditulis balik ke mf_dse_prod_ar, jadi aman di-set lokal di sini.
+      setE({ qty_sp: val });
+      setNovQtySavedOk(true);
+    } catch (err) {
+      setNovQtyErr(err.message || "Gagal menyimpan Qty SP");
+    } finally {
+      setNovQtySaving(false);
+    }
+  };
 
   const textInputStyle = { width: "100%", height: 34, padding: "0 10px", borderRadius: 7, border: `1px solid ${t.inputBd}`, background: t.inputBg, color: t.hi, fontSize: 13, fontWeight: 600, fontFamily: FONT, outline: "none", boxSizing: "border-box" };
   const selectStyle = { ...textInputStyle, cursor: "pointer", color: sm.color, fontWeight: 700, background: sm.bg, border: `1px solid ${sm.color}61`, appearance: "none", WebkitAppearance: "none", paddingRight: 28 };
@@ -4614,6 +4691,64 @@ function DseInputRow({ t, isCardView, dse, entry, onEntryChange, onIdentityChang
                   <Calendar size={14} /> Catat Penjualan {label}
                 </button>
               </div>
+              {/* BARU (permintaan user 2026-12-09 - "khusus november dia
+                  bisa put qty nya di full month... amount tetap di daily,
+                  qty mandatory jika amount ada, ada indikator yg tidak
+                  hilang kalau belum diisi"): KHUSUS tab SP & arMonth
+                  November 2026 - Nilai SP (Rp, di atas) TETAP read-only
+                  spt biasa (edit tetap lewat Daily), tapi Qty SP-nya bisa
+                  diisi LANGSUNG di sini sbg 1 angka TOTAL bulanan
+                  (disimpan ke tabel terpisah `mf_dse_qty_sp_monthly_override`
+                  - lihat saveNovQtyOverride - BUKAN menimpa qty_sp harian,
+                  jadi aman: data Daily yg sudah ada tidak tersentuh sama
+                  sekali). Indikator "wajib diisi" (spQtyMissing, dipakai di
+                  badge AlertTriangle & baris "Qty SP wajib diisi" di tabel
+                  roster) BARU hilang setelah tombol Simpan di bawah ini
+                  beneran sukses (lihat setE di saveNovQtyOverride) - sekadar
+                  buka popup & ngetik draft TANPA klik Simpan TIDAK mengubah
+                  apa2 (indikator tetap nongol), jadi aman dibuka-tutup
+                  berkali-kali tanpa risiko keliatan "sudah terisi" padahal
+                  belum benar2 tersimpan. */}
+              {tabKey === "sp" && showNovQtyOverride && fRaw(value) > 0 && (
+                <div style={{ marginTop: 12, padding: 12, borderRadius: 12, border: `1px solid ${fRaw(e.qty_sp) > 0 ? t.inputBd : t.red}55`, background: fRaw(e.qty_sp) > 0 ? t.sub : t.redBg }}>
+                  <div style={{ ...labelStyle, color: fRaw(e.qty_sp) > 0 ? labelStyle.color : t.red, marginBottom: 6 }}>
+                    Total Qty SP November 2026 {fRaw(e.qty_sp) <= 0 && <span style={{ fontWeight: 800 }}>— wajib diisi</span>}
+                  </div>
+                  <div style={{ fontSize: 10.5, color: t.mid, marginBottom: 8, lineHeight: 1.45 }}>
+                    Data historis November tidak tercatat per-tanggal, jadi isi 1 angka TOTAL Qty SP sebulan di sini (tidak mengubah data Penjualan SP Daily yang sudah ada).
+                  </div>
+                  {!novQtyLoaded ? (
+                    <div style={{ width: "100%", height: 34, borderRadius: 7, border: `1px solid ${t.inputBd}`, background: t.sub }} />
+                  ) : (
+                    <>
+                      {/* BUGFIX (laporan user - "mengapa tidak bisa diisi"):
+                          field ini sempat ikut dikunci oleh `infoReadOnly`,
+                          padahal `infoReadOnly` SELALU true di mode Full
+                          Month (readOnly={isRangeMode} - lihat komentar di
+                          renderMoneyTab soal kenapa Nilai SP read-only) -
+                          akibatnya field Qty SP ini ikut ke-disable & tombol
+                          Simpan ikut hilang sama sekali, padahal justru INI
+                          satu2nya field yg SENGAJA harus tetap bisa diisi di
+                          Full Month khusus November. Diganti pakai
+                          `isAdminAreaRole` saja (role yg memang harus selalu
+                          read-only apapun periodenya), bukan `infoReadOnly`. */}
+                      <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                        <div style={{ flex: 1, minWidth: 0 }}>
+                          <MoneyInput t={t} disabled={isAdminAreaRole || novQtySaving} value={novQtyDraft} onChange={(v) => { setNovQtyDraft(v); setNovQtySavedOk(false); }} accent={fRaw(e.qty_sp) > 0 ? t.teal : t.red} liveCommit />
+                        </div>
+                        {!isAdminAreaRole && (
+                          <button onClick={saveNovQtyOverride} disabled={novQtySaving}
+                            style={{ height: 34, padding: "0 14px", borderRadius: 8, border: "none", background: novQtySaving ? t.sub : t.teal, color: novQtySaving ? t.lo : "#fff", fontSize: 12, fontWeight: 700, cursor: novQtySaving ? "default" : "pointer", fontFamily: FONT, whiteSpace: "nowrap", flexShrink: 0 }}>
+                            {novQtySaving ? "Menyimpan…" : "Simpan"}
+                          </button>
+                        )}
+                      </div>
+                      {novQtyErr && <div style={{ fontSize: 10.5, color: t.red, marginTop: 6, fontWeight: 600 }}>{novQtyErr}</div>}
+                      {novQtySavedOk && !novQtyErr && <div style={{ fontSize: 10.5, color: t.teal, marginTop: 6, fontWeight: 600 }}>Tersimpan.</div>}
+                    </>
+                  )}
+                </div>
+              )}
             </>
           ) : (
             <div>
@@ -4709,14 +4844,31 @@ function DseInputRow({ t, isCardView, dse, entry, onEntryChange, onIdentityChang
     // ditumpuk transparan persis di atas pill (opacity 0) biar klik di
     // mana aja pada pill itu buka native date-picker, teks yg keliatan
     // full custom-styled.
-    const atTodayLimit = entryDate >= todayISO();
+    // BUGFIX (laporan user - "saat full month lalu saya geser ke kanan
+    // tombol as of nya, maka dia menjadi daily"): nav tanggal ini dipakai
+    // DUA mode (Daily & Full Month), tapi SEBELUM fix ini kedua tombol
+    // panah selalu manggil `onPickDate(shiftDay(entryDate, ±1))` apapun
+    // periodMode-nya - padahal `onPickDate` (lihat pemanggilan
+    // <DseInputRow onPickDate={...}> di induk) SELALU `setPeriodMode(
+    // "tanggal")` di dalamnya, krn memang didesain utk mode Daily (klik
+    // tanggal di kalender). Jadi di Full Month, geser kanan/kiri diam2
+    // "lompat keluar" ke mode Daily walau tombolnya cuma mestinya geser
+    // bulan. `atTodayLimit` (batas tombol "berikutnya") skrg jg dibedain
+    // per mode: Daily dibatasi per-HARI (entryDate >= hari ini), Full
+    // Month dibatasi per-BULAN (arMonth >= bulan berjalan - ga bisa maju
+    // ke bulan depan yg emang belum ada datanya).
+    const atTodayLimit = periodMode === "bulan" ? (arMonth >= todayISO().slice(0, 7)) : (entryDate >= todayISO());
     const periodDateNavInline = onPickDate && entryDate && (
       <div style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0, width: "100%", minWidth: 0 }}>
         <button onClick={(ev) => {
             ev.stopPropagation();
+            // BUGFIX: di Full Month, geser JANGAN lewat onPickDate (itu
+            // selalu memaksa periodMode="tanggal") - geser bulan lewat
+            // onMonthShift supaya tetap di Full Month (seamless).
+            if (periodMode === "bulan") { onMonthShift?.(-1); return; }
             if (periodMode === "tanggal" && entryDate <= DAILY_START_DATE) { onDailyFloorPrev?.(); return; }
             onPickDate(shiftDay(entryDate, -1));
-          }} title={periodMode === "tanggal" && entryDate <= DAILY_START_DATE ? "Bulan sebelumnya (Oktober & seterusnya hanya Full Month)" : "Hari sebelumnya"}
+          }} title={periodMode === "bulan" ? "Bulan sebelumnya" : (periodMode === "tanggal" && entryDate <= DAILY_START_DATE ? "Bulan sebelumnya (Oktober & seterusnya hanya Full Month)" : "Hari sebelumnya")}
           style={{ width: 38, height: 38, borderRadius: 11, border: `1px solid ${t.inputBd}`, background: t.inputBg, color: t.hi, cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
           <ChevronLeft size={17} />
         </button>
@@ -4765,7 +4917,14 @@ function DseInputRow({ t, isCardView, dse, entry, onEntryChange, onIdentityChang
             style={{ position: "absolute", inset: 0, width: "100%", height: "100%", opacity: 0, border: "none", cursor: periodMode === "bulan" ? "default" : "pointer", padding: 0, margin: 0, pointerEvents: periodMode === "bulan" ? "none" : "auto" }} />
         </div>
         <div style={{ position: "relative", flexShrink: 0 }}>
-          <button onClick={(ev) => { ev.stopPropagation(); if (atTodayLimit) { showNextDateHint(); return; } onPickDate(shiftDay(entryDate, 1)); }} title="Hari berikutnya"
+          <button onClick={(ev) => {
+              ev.stopPropagation();
+              if (atTodayLimit) { showNextDateHint(); return; }
+              // BUGFIX: sama spt tombol kiri - Full Month geser lewat
+              // onMonthShift, BUKAN onPickDate (yg memaksa balik ke Daily).
+              if (periodMode === "bulan") { onMonthShift?.(1); return; }
+              onPickDate(shiftDay(entryDate, 1));
+            }} title={periodMode === "bulan" ? "Bulan berikutnya" : "Hari berikutnya"}
             style={{ width: 38, height: 38, borderRadius: 11, border: `1px solid ${t.inputBd}`, background: t.inputBg, color: atTodayLimit ? t.line : t.hi, cursor: atTodayLimit ? "default" : "pointer", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0, opacity: atTodayLimit ? 0.45 : 1 }}>
             <ChevronRight size={17} />
           </button>
@@ -5229,15 +5388,75 @@ function DseInputRow({ t, isCardView, dse, entry, onEntryChange, onIdentityChang
             // saja - Full Month nilainya agregat byk tanggal jadi ga
             // relevan dicek per-sel) biar admin langsung lihat DSE/tanggal
             // mana yg perlu dilengkapi Qty-nya tanpa buka satu-satu.
-            const spQtyMissing = periodMode !== "bulan" && entryDate >= QTY_SP_MANDATORY_START_DATE && fRaw(e.nilai_sp) > 0 && fRaw(e.qty_sp) <= 0;
+            const spQtyMissingDaily = periodMode !== "bulan" && entryDate >= QTY_SP_MANDATORY_START_DATE && fRaw(e.nilai_sp) > 0 && fRaw(e.qty_sp) <= 0;
+            // BARU (permintaan user - "pada dse prod, coba tambahkan qty
+            // pada full month november, khusus november, dan ini
+            // mandatory jika ada amountnya, buat aman dari error jika
+            // belum diisi ya, cukup remarks icon caution sama seperti
+            // pada daily desember yang sudah sempat isi amount sebelum
+            // kita buat mandatory"): KHUSUS mode Full Month & KHUSUS bulan
+            // November 2026 (arMonth="2026-11") - `e.nilai_sp`/`e.qty_sp`
+            // di mode ini sudah AGREGAT (dijumlah) semua tanggal tercentang
+            // (lihat blok akumulasi isRangeMode di loadDseAndEntries), jadi
+            // bisa langsung dicek sama persis spt mode Daily. SENGAJA
+            // "soft" (cuma badge peringatan, BUKAN validasi keras di
+            // handleSaveDse) krn data November = data historis yg sudah
+            // kejadian SEBELUM Qty SP wajib (QTY_SP_MANDATORY_START_DATE =
+            // Desember) - tidak mungkin & tidak boleh memblokir/error-kan
+            // simpanan lama, cukup ditandai spy SPM tahu DSE mana yg perlu
+            // dilengkapi Qty-nya secara manual. Bulan lain di Full Month
+            // TETAP tidak dicek (`arMonth === "2026-11"` eksplisit) sesuai
+            // permintaan - hanya November.
+            const spQtyMissingFullMonthNov = periodMode === "bulan" && arMonth === "2026-11" && fRaw(e.nilai_sp) > 0 && fRaw(e.qty_sp) <= 0;
+            const spQtyMissing = spQtyMissingDaily || spQtyMissingFullMonthNov;
+            // BARU (permintaan user - rangkaian klarifikasi 2026-12-09):
+            // 1) "tambahkan qty sp disamping total penjualan" - tampilkan
+            //    angka Qty SP langsung di sel ini, bukan cuma kelihatan di
+            //    popup.
+            // 2) "khusus november ya pada full month" + "desember tetap
+            //    daily" - sempat dibatasi hanya muncul di Full Month
+            //    November.
+            // 3) "desember juga buat di full monthnya ada total qty sp
+            //    nya, namun utk desember mengisinya harus daily, namun
+            //    agar kita bisa lihat langsung total full monthnya,
+            //    begitu juga utk yang daily, agar bisa dilihat langsung
+            //    dari tampilan pertama" - diperluas lagi: baris Qty SP ini
+            //    SEKARANG SELALU tampil, di KEDUA mode:
+            //    - Mode Daily (semua bulan): nilai `e.qty_sp` ASLI 1 hari
+            //      itu (cara isinya TETAP lewat popup Daily seperti biasa,
+            //      ini cuma nambah TAMPILAN di tabel, tidak mengubah alur
+            //      input).
+            //    - Mode Full Month (semua bulan, termasuk Desember):
+            //      `e.qty_sp` di mode ini SUDAH berupa AGREGAT (dijumlah)
+            //      dari seluruh tanggal tercentang (lihat blok isRangeMode
+            //      di loadDseAndEntries) - jadi baris ini otomatis
+            //      menampilkan TOTAL Qty SP sebulan, walau pengisian
+            //      datanya SENDIRI tetap wajib lewat Daily satu-satu (Full
+            //      Month tetap read-only utk SP, cuma lihat totalnya di
+            //      sini). Label dibedakan "Qty SP" (Daily) vs "Total Qty
+            //      SP" (Full Month) biar tidak ambigu angka itu 1 hari atau
+            //      akumulasi sebulan.
+            // Status "wajib diisi" (merah) TETAP cuma dicek sesuai aturan
+            // yg sudah ada (spQtyMissing - Daily sejak 1 Des 2026, atau
+            // Full Month khusus November) - generalisasi tampilan di atas
+            // TIDAK mengubah kapan sesuatu dianggap "belum lengkap", cuma
+            // bikin angkanya selalu kelihatan dari tampilan pertama tanpa
+            // perlu buka popup.
+            const qtySpVal = fRaw(e.qty_sp);
+            const qtySpLabel = periodMode === "bulan" ? "Total Qty SP" : "Qty SP";
             return (
               <td onClick={openPopupToTab("sp")} {...cellHoverHandlers} style={{ ...rowClickable, padding: "10px 12px", minWidth: 130, textAlign: "right", borderLeft: `2px solid ${t.line}`, background: t.redBg, fontWeight: 700, transition: "filter 0.1s, box-shadow 0.1s" }}>
-                <span style={{ display: "inline-flex", alignItems: "center", gap: 5, justifyContent: "flex-end" }}>
-                  {spQtyMissing && (
-                    <AlertTriangle size={13} color={t.red} strokeWidth={2.4} title="Qty SP belum diisi (wajib dilengkapi)" style={{ flexShrink: 0 }} />
-                  )}
-                  Rp {fmtID(periodMode === "bulan" && compareRoster && sellinUploadAvailable && sellinUpload ? (sellinAppAsOfSp ?? e.nilai_sp) : e.nilai_sp)}
-                </span>
+                <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 2 }}>
+                  <span style={{ display: "inline-flex", alignItems: "center", gap: 5, justifyContent: "flex-end" }}>
+                    {spQtyMissing && (
+                      <AlertTriangle size={13} color={t.red} strokeWidth={2.4} title="Qty SP belum diisi (wajib dilengkapi)" style={{ flexShrink: 0 }} />
+                    )}
+                    Rp {fmtID(periodMode === "bulan" && compareRoster && sellinUploadAvailable && sellinUpload ? (sellinAppAsOfSp ?? e.nilai_sp) : e.nilai_sp)}
+                  </span>
+                  <span style={{ fontSize: 10, fontWeight: spQtyMissing ? 800 : 600, color: spQtyMissing ? t.red : t.mid, whiteSpace: "nowrap" }}>
+                    {spQtyMissing ? "Qty SP wajib diisi" : `${qtySpLabel}: ${fmtID(qtySpVal)}`}
+                  </span>
+                </div>
               </td>
             );
           })()}
@@ -7301,6 +7520,31 @@ export default function DSE_ProdAR({ theme, profile, onBack, category = "dse", s
             map[r.dse_code] = acc;
             if (r.uploaded_by) uploaderIds.add(r.uploaded_by);
           });
+          // BARU (permintaan user 2026-12-09 - Total Qty SP November di
+          // Full Month harus tetap kelihatan setelah refresh halaman, bukan
+          // cuma pas popup-nya baru saja disimpan): khusus bulan tercentang
+          // = November 2026 penuh, timpa qty_sp hasil akumulasi harian (yg
+          // nilainya 0 krn data historis belum pernah isi qty per-hari)
+          // dgn angka dari `mf_dse_qty_sp_monthly_override` kalau ada -
+          // TIDAK pernah menimpa qty_sp yg SUDAH >0 dari data harian asli
+          // (jaga2 kalau suatu saat ada yg beneran keisi per-hari).
+          if (calViewMonth === "2026-11") {
+            const { data: novOverrides, error: eNovQty } = await supabase
+              .from("mf_dse_qty_sp_monthly_override")
+              .select("dse_code, qty_sp")
+              .eq("month", "2026-11")
+              .in("dse_code", codes);
+            if (eNovQty) {
+              console.error("gagal muat mf_dse_qty_sp_monthly_override:", eNovQty);
+            } else {
+              (novOverrides || []).forEach((o) => {
+                if (!map[o.dse_code]) return;
+                if (fRaw(map[o.dse_code].qty_sp) <= 0 && fRaw(o.qty_sp) > 0) {
+                  map[o.dse_code].qty_sp = fRaw(o.qty_sp);
+                }
+              });
+            }
+          }
           setEntries((prevE) => mergeWithDirtyDrafts(map));
           if (!preserveDirtyDrafts) setDirty({});
           setPrevAr({});
@@ -10856,7 +11100,7 @@ export default function DSE_ProdAR({ theme, profile, onBack, category = "dse", s
                 // Penjualan dikasih subtitle (fontWeight lebih tipis)
                 // nunjukkin tanggal aktif (Daily) atau "<Bulan> <Tahun>"
                 // (Full Month), biar jelas angka ini punya periode apa.
-                <div style={{ borderRadius: 14, border: `1px solid ${t.line}`, background: t.card, boxShadow: t.shadowSm, overflowX: "auto", overflowY: "hidden", marginTop: 14 }}>
+                <div style={{ width: "100%", boxSizing: "border-box", borderRadius: 14, border: `1px solid ${t.line}`, background: t.card, boxShadow: t.shadowSm, overflowX: "auto", overflowY: "hidden", marginTop: 14 }}>
                   {/* UPDATE (permintaan user - gambar kolom Rank dedicated
                       paling kiri + tombol sort metric, "dan setiap
                       tambahkan kolom rank yang sudah diupdate ini
@@ -11104,6 +11348,7 @@ export default function DSE_ProdAR({ theme, profile, onBack, category = "dse", s
                   onPickDate={(iso) => runGuarded(() => { if (tab === "ar") setTab("input"); setPeriodMode("tanggal"); jumpToDay(iso); })}
                   onSwitchPeriodMode={(m) => runGuarded(() => switchPeriodMode(m))}
                   onDailyFloorPrev={() => runGuarded(() => { setPeriodMode("bulan"); jumpToMonth(shiftMonth(calViewMonth, -1)); })}
+                  onMonthShift={(dir) => runGuarded(() => jumpToMonth(shiftMonth(calViewMonth, dir)))}
                   dailyDisabled={calViewMonth < DAILY_START_DATE.slice(0, 7)}
                   loadingDse={loadingDse}
                   autoOpenCode={autoOpenCode}
@@ -11351,6 +11596,7 @@ export default function DSE_ProdAR({ theme, profile, onBack, category = "dse", s
                         onPickDate={(iso) => runGuarded(() => { if (tab === "ar") setTab("input"); setPeriodMode("tanggal"); jumpToDay(iso); })}
                         onSwitchPeriodMode={(m) => runGuarded(() => switchPeriodMode(m))}
                   onDailyFloorPrev={() => runGuarded(() => { setPeriodMode("bulan"); jumpToMonth(shiftMonth(calViewMonth, -1)); })}
+                  onMonthShift={(dir) => runGuarded(() => jumpToMonth(shiftMonth(calViewMonth, dir)))}
                   dailyDisabled={calViewMonth < DAILY_START_DATE.slice(0, 7)}
                         loadingDse={loadingDse}
                         autoOpenCode={autoOpenCode}

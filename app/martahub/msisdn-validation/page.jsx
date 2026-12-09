@@ -109,14 +109,32 @@ function Body({ email, role }) {
         const { data: rows, error } = await supabaseMarta
           .from("mh_dsf_sales_entries")
           .select("id, activity_id, msisdn, category, imei, org_id, validation_status, matched_org_id, ga_site_id, submitted_by_name, submitted_at, reconciled_by_name, reconciled_at, created_at")
+          // BUG FIX (console error "Encountered two children with the same
+          // key" - baris mh_dsf_sales_entries sama muncul 2x di `entries`):
+          // sort HANYA pakai `created_at` TIDAK unik/deterministik - banyak
+          // baris (mis. hasil 1 batch submit/import) bisa punya `created_at`
+          // PERSIS SAMA ke milidetik, jadi urutannya di antara baris2 itu
+          // tidak terjamin stabil antar query. Akibatnya batas halaman
+          // (.range) bisa jatuh DI TENGAH grup created_at yg sama, dan baris
+          // yg sama bisa ke-ambil lagi di halaman berikutnya (overlap) -
+          // persis pola bug yg sama dgn fix PAGE_SIZE lain di file ini
+          // (lihat komentar di atas), cuma di sini belum dikasih tie-
+          // breaker. Fix: tambah `id` (kolom unik) sbg sort kedua supaya
+          // urutan antar baris created_at-sama tetap konsisten/deterministik
+          // di setiap request .range(), menghilangkan overlap sama sekali.
           .order("created_at", { ascending: false })
+          .order("id", { ascending: true })
           .range(from, to);
         if (error) throw new Error(error.message);
         const batch = rows || [];
         all = all.concat(batch);
         if (batch.length < PAGE_SIZE) break;
       }
-      const list = all;
+      // Jaga-jaga tambahan (defense in depth) - kalaupun suatu saat masih
+      // ada duplikat lolos (mis. dari sumber lain), dedupe by `id` di sini
+      // supaya React key tetap unik & tidak nge-crash console lagi.
+      const seenIds = new Set();
+      const list = all.filter((r) => { if (seenIds.has(r.id)) return false; seenIds.add(r.id); return true; });
       setEntries(list);
 
       const actIds = Array.from(new Set(list.map((r) => r.activity_id).filter(Boolean)));

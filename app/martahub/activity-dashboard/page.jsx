@@ -119,8 +119,21 @@ function Body({ email }) {
       const sc = email ? await getMartaScope(email) : null;
       setScope(sc);
 
-      const { data: bData } = await supabaseMarta.from("mh_branches").select("id, name, region");
-      setBranches(bData || []);
+      // FIX (restrukturisasi branch 05 Okt 2026): tabel mh_branches TIDAK
+      // menghapus branch lama saat direstrukturisasi (dipecah/diganti nama),
+      // cuma menandainya `active=false` (mis. "ACEH" -> dipecah jadi
+      // "BANDA ACEH"; "SIANTAR SIDEMPUAN" -> dipecah jadi "SIANTAR" +
+      // "SIDEMPUAN"; begitu juga beberapa branch South Sumatera). Branch
+      // lama itu TIDAK PERNAH lagi dipakai di mh_activities (migrasi sudah
+      // memindahkan seluruh referensi ke branch baru), tapi karena query ini
+      // sebelumnya mengambil SEMUA baris mh_branches tanpa filter `active`,
+      // branch lama itu tetap muncul di chart "Event Achievement per Branch"
+      // sebagai bar "0 0" hantu (mis. ACEH & SIANTAR SIDEMPUAN) - persis
+      // sejak Oktober. Filter `active` di sini supaya hanya branch yg
+      // benar2 berlaku saat ini yg ditampilkan.
+      const { data: bDataRaw } = await supabaseMarta.from("mh_branches").select("id, name, region, active");
+      const bData = (bDataRaw || []).filter((b) => b.active !== false);
+      setBranches(bData);
 
       // Region yg AKTIF dipakai bulan ini - TIDAK PERNAH dibiarkan "semua
       // region sekaligus" (dulu bikin chart per-branch penuh sesak, isinya
@@ -208,6 +221,18 @@ function Body({ email }) {
   // ── Financial Summary per-brand (IM3 vs 3ID) - dipakai Card #3 supaya
   // angka finansial dipecah per kategori/brand, bukan cuma 1 baris gabungan.
   const finByBrand = useMemo(() => {
+    // FIX (restrukturisasi event ~Okt 2026, lihat diskusi dgn pak Hiskia
+    // 2026-12-09): event "gabungan" IM3+3ID kini lazim dicatat SATU baris
+    // brand="both" (bukan 2 baris terpisah im3/tri lagi). Sempat dicoba
+    // menghitung "both" ke KEDUA sisi (duplikasi) spy angka tidak nol -
+    // tapi itu SALAH utk kartu finansial ini: Total Cost/Revenue event
+    // "both" cuma 1 angka gabungan (tidak ada kolom pisahan cost/rev per
+    // brand di DB, beda dgn SP/FWA/Rebuy yg memang ada kolom _im3/_tri-nya)
+    // - jadi menduplikasi penuh ke IM3 & 3ID bikin IM3 == 3ID persis sama
+    // & total org (IM3+3ID) jadi 2x lipat kalau dijumlah.
+    // Keputusan final: IM3 & 3ID di sini HANYA dari event murni 1 brand;
+    // event "both" dikumpulkan jadi kartu "BOTH BRAND" sendiri (tidak
+    // dibagi/diduplikasi sama sekali) - lihat kartu ke-3 di render di bawah.
     const mk = (brandKey) => {
       const rs = completedRows.filter((r) => (r.brand || "").toLowerCase() === brandKey);
       const cost = rs.reduce((s, r) => s + (r.cost_actual || 0), 0);
@@ -218,7 +243,7 @@ function Body({ email }) {
       const ratio = rev > 0 ? Math.round((cost / rev) * 100) : null;
       return { cost, sp, fwa, rebuy, rev, ratio };
     };
-    return { im3: mk("im3"), tri: mk("tri") };
+    return { im3: mk("im3"), tri: mk("tri"), both: mk("both") };
   }, [completedRows]);
 
   const topPerformer = useMemo(() => {
@@ -257,15 +282,22 @@ function Body({ email }) {
   }
   const groupedRows = useMemo(() => {
     const build = (brandKey) => {
+      // FIX (sama spt Financial Summary di atas): ikutkan brand="both" ke
+      // kedua sisi (IM3 & 3ID) supaya chart "Event Achievement per Branch"
+      // tidak hilang/nol utk branch yg event-nya sudah dicatat gabungan.
+      const matchesBrand = (r) => {
+        const b = (r.brand || "").toLowerCase();
+        return b === brandKey || b === "both";
+      };
       const planMap = new Map();
       const achievedMap = new Map();
       for (const r of rows) {
-        if ((r.brand || "").toLowerCase() !== brandKey) continue;
+        if (!matchesBrand(r)) continue;
         const k = groupKeyOf(r);
         planMap.set(k, (planMap.get(k) || 0) + 1);
       }
       for (const r of completedRows) {
-        if ((r.brand || "").toLowerCase() !== brandKey) continue;
+        if (!matchesBrand(r)) continue;
         const k = groupKeyOf(r);
         achievedMap.set(k, (achievedMap.get(k) || 0) + 1);
       }
@@ -662,6 +694,16 @@ const ReportPoster = forwardRef(function ReportPoster({
               <FinBrandRow logo={BRAND_LOGO.IM3} label="IM3" data={finByBrand.im3} accent={BRAND_COLOR.im3} />
               <div style={{ height: 1, background: "#EDEFF5" }} />
               <FinBrandRow logo={BRAND_LOGO["3ID"]} label="3ID" data={finByBrand.tri} accent={BRAND_COLOR.tri} />
+              {/* Kartu ke-3 utk event brand="both" (IM3+3ID sekaligus) -
+                  TIDAK dibagi/diduplikasi ke baris IM3/3ID di atas (lihat
+                  komentar finByBrand) krn cost/revenue-nya memang 1 angka
+                  gabungan per event, bukan pecahan per brand. */}
+              {(finByBrand.both.sp > 0 || finByBrand.both.fwa > 0 || finByBrand.both.cost > 0 || finByBrand.both.rev > 0) && (
+                <>
+                  <div style={{ height: 1, background: "#EDEFF5" }} />
+                  <FinBrandRow logo={null} label="BOTH BRAND" data={finByBrand.both} accent={BRAND_COLOR.both} />
+                </>
+              )}
             </div>
           </PosterCard>
         </div>
@@ -902,7 +944,16 @@ function FinBrandRow({ logo, label, data, accent }) {
   return (
     <div className="ap-fincoins" style={{ display: "flex", alignItems: "center", gap: 10, background: "#FAFBFD", border: "1px solid #EEF0F5", borderRadius: 10, padding: "10px 12px" }}>
       <div style={{ width: 54, flexShrink: 0, textAlign: "center" }}>
-        <PosterLogo src={logo} alt={label} h={18} />
+        {/* "BOTH BRAND" (event gabungan IM3+3ID) tidak punya logo resmi -
+            tampilkan badge bulat warna teal (BRAND_COLOR.both) sbg ganti
+            PosterLogo, drpd <img> kosong yg jadi ikon broken-image. */}
+        {logo ? (
+          <PosterLogo src={logo} alt={label} h={18} />
+        ) : (
+          <div style={{ height: 18, display: "flex", alignItems: "center", justifyContent: "center" }}>
+            <div style={{ width: 18, height: 18, borderRadius: "50%", background: accent }} />
+          </div>
+        )}
         <div style={{ fontSize: 9.5, fontWeight: 800, color: accent, marginTop: 3 }}>{label}</div>
       </div>
       <div className="ap-vdivider" style={{ width: 1, alignSelf: "stretch", background: "#EDEFF5" }} />
