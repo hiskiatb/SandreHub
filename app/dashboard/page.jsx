@@ -721,6 +721,16 @@ export default function DashboardPage() {
   // ke "admin_mc" sbg role sendiri) - dual-support sementara spy akun
   // yg belum/sudah dimigrasi di DB sama2 tetap dikenali.
   const isMPX       = hasAnyRole(profile, ["admin_partner_mdi", "finance_mpx", "admin_mc"]);
+  // FIX AKSES (permintaan user - "admin mc sama sekali tidak bisa akses
+  // laporan pnl"): isMPX sengaja men-cakup admin_mc utk keperluan LAIN
+  // (akses Prod & AR, exclusion eksplisit "!isMPX" di menu2 V1/Payout
+  // Tracker) - tapi utk menu "MDI P&L Report" V2 (summary-v2/pendapatan-v2/
+  // pengeluaran-v2/control-center-v2/pivot-summary-v2), isMPX dipakai
+  // sbg syarat AKSES (bukan exclude), jadi admin_mc ikut ke-include scr
+  // tidak sengaja. Dipisah jadi flag sendiri, HANYA dipakai di gate2 MDI
+  // P&L Report V2 di bawah - tidak mengubah perilaku isMPX di tempat lain.
+  const isAdminMcOnlyRole = hasRole(profile, "admin_mc");
+  const isMpxPnlV2Allowed = isMPX && !isAdminMcOnlyRole;
   // FIX AKSES (audit user - "pastikan 100persen tidak ada bug"): role baru
   // admin_area sebelumnya ga ke-handle sama sekali di gating sidebar/menu
   // halaman ini - karena kebanyakan gate di bawah pakai pola "!isMPX" (bukan
@@ -1470,7 +1480,7 @@ export default function DashboardPage() {
                       sini - sekarang DITUTUP lagi dari UI (bukan cuma RLS),
                       HANYA admin_partner (+ isMPX/isSPM, audiens asli modul
                       ini) yg boleh akses MDI P&L Report V2. */}
-                  {(isSPM || isMPX || isAdminPartnerRole) && (
+                  {(isSPM || isMpxPnlV2Allowed || isAdminPartnerRole) && (
                     <>
                       <div style={{ display: "flex", alignItems: "center", gap: 2 }}>
                         <button onClick={() => navigate("pnl-mpx-v2")} className={`snav${(view === "pnl-mpx-v2" || PNL_MPX_V2_VIEWS.has(view)) ? " active" : ""}`} style={{ flex: 1 }}>
@@ -1798,7 +1808,7 @@ export default function DashboardPage() {
                       sekarang disamakan). */}
                   {/* REVERT (permintaan user - admin_area & admin_region
                       TIDAK BOLEH akses PNL V2 dari UI, hanya admin_partner). */}
-                  {(isSPM || isMPX || isAdminPartnerRole) && (
+                  {(isSPM || isMpxPnlV2Allowed || isAdminPartnerRole) && (
                     <DashCard icon={<PieChart size={20} />} title="MDI P&L Report"
                       desc="Laporan Pendapatan & Pengeluaran per Partner MDI."
                       tag="Baru" active={true} onClick={() => navigate("pnl-mpx-v2")} t={t} d={d}
@@ -2263,7 +2273,7 @@ export default function DashboardPage() {
             {/* ── Landing "MPX P&L Report V2" — 3 modul yang sama dgn V1 ── */}
             {/* REVERT (permintaan user - admin_area & admin_region TIDAK
                 BOLEH akses view PNL V2, hanya admin_partner). */}
-            {view === "pnl-mpx-v2" && (isSPM || isMPX || isAdminPartnerRole) && (
+            {view === "pnl-mpx-v2" && (isSPM || isMpxPnlV2Allowed || isAdminPartnerRole) && (
               <motion.div key="pnl-mpx-v2" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ duration: 0.18 }}>
                 <div style={{ borderRadius: 12, border: `1px solid ${t.line}`, background: t.surface, boxShadow: t.shadowSm, overflow: "hidden" }}>
                   <div style={{ padding: "24px 28px" }}>
@@ -2414,7 +2424,7 @@ export default function DashboardPage() {
                 Audiens BEDA dari V1: di sini isMPX/isAdminArea JUSTRU
                 yang mengisi "Form Pendapatan Area Level" (dan
                 "Pengeluaran"), SPM mengisi "Data Provided Area Level". ── */}
-            {PNL_VIEWS_V2.has(view) && !viewUnderMaint && (
+            {PNL_VIEWS_V2.has(view) && !isAdminMcOnlyRole && !viewUnderMaint && (
               <motion.div key="fv2" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ duration: 0.18 }} style={{ maxWidth: 920, margin: "0 auto" }}>
                 <button className="back-btn" onClick={() => navigate("pnl-mpx-v2")} style={{ marginBottom: 20 }}><ChevronLeft size={15} /> Kembali ke MDI P&amp;L Report</button>
                 {/* BARU (permintaan user - "secara default dia akan all
