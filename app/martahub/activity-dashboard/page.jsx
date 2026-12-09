@@ -63,6 +63,15 @@ function regionHeaderLabel(region) {
 
 // Logo resmi brand.
 const BRAND_LOGO = { IM3: "/brand/logo-im3.png", "3ID": "/brand/logo-3id.png" };
+// FIX (restrukturisasi event ~Okt 2026, permintaan pak Hiskia 2026-12-09):
+// mulai bulan ini event IM3+3ID dicatat SATU baris brand="both" (bukan lagi
+// 2 baris terpisah im3/tri) - jadi utk bulan Okt 2026 dst, breakdown
+// per-brand (IM3 / 3ID) di "Event Achievement per Branch" & "Financial
+// Summary per Brand" SELALU nol/duplikat & cuma bikin bingung. Utk bulan2
+// itu kedua card tsb HANYA menampilkan gabungan (BOTH BRAND), tanpa baris/
+// chart IM3 & 3ID terpisah lagi. monthKey formatnya "YYYY-MM" jadi bisa
+// dibandingkan sbg string langsung.
+const RESTRUCTURE_MONTH = "2026-10";
 
 const MONTH_NAME = ["Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Agustus", "September", "Oktober", "November", "Desember"];
 const MONTH_NAME_UP = ["JANUARI", "FEBRUARI", "MARET", "APRIL", "MEI", "JUNI", "JULI", "AGUSTUS", "SEPTEMBER", "OKTOBER", "NOVEMBER", "DESEMBER"];
@@ -182,6 +191,7 @@ function Body({ email }) {
   const monthEntry = months.find((mm) => mm.key === monthKey);
   const monthLabel = monthEntry?.label || monthKey;
   const monthLabelUp = monthEntry ? `${MONTH_NAME_UP[monthEntry.m]} ${monthEntry.y}` : monthKey.toUpperCase();
+  const isPostRestructure = monthKey >= RESTRUCTURE_MONTH;
 
   // ── Plan (event count per branch per brand, status apapun) ──
   const planByBrand = useMemo(() => {
@@ -312,11 +322,34 @@ function Body({ email }) {
             .slice(0, 8);
       return keys.map((k) => ({ id: k, name: groupLabelOf(k), target: planMap.get(k) || 0, achieved: achievedMap.get(k) || 0 }));
     };
-    return { im3: build("im3"), tri: build("tri") };
+    // "all" - gabungan SEMUA event (tanpa pandang brand), dipakai utk
+    // bulan setelah restrukturisasi (lihat RESTRUCTURE_MONTH) spy chart
+    // "Event Achievement per Branch" tidak perlu lagi split IM3/3ID yg
+    // skrg isinya identik/nol.
+    const buildAll = () => {
+      const planMap = new Map();
+      const achievedMap = new Map();
+      for (const r of rows) {
+        const k = groupKeyOf(r);
+        planMap.set(k, (planMap.get(k) || 0) + 1);
+      }
+      for (const r of completedRows) {
+        const k = groupKeyOf(r);
+        achievedMap.set(k, (achievedMap.get(k) || 0) + 1);
+      }
+      const keys = groupBy === "branch"
+        ? branchIds
+        : [...new Set([...planMap.keys(), ...achievedMap.keys()])]
+            .sort((a, b) => (planMap.get(b) || 0) - (planMap.get(a) || 0))
+            .slice(0, 8);
+      return keys.map((k) => ({ id: k, name: groupLabelOf(k), target: planMap.get(k) || 0, achieved: achievedMap.get(k) || 0 }));
+    };
+    return { im3: build("im3"), tri: build("tri"), all: buildAll() };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rows, completedRows, groupBy, branchIds, branchMap]);
   const im3Rows = groupedRows.im3;
   const triRows = groupedRows.tri;
+  const allRows = groupedRows.all;
 
   // ── Distribusi POI / Kategori Event / Brand (Card #5, 3 donut) ──
   // Palet warna generik dipakai bergiliran utk POI & Kategori (jumlah
@@ -491,7 +524,7 @@ function Body({ email }) {
             monthLabelUp={monthLabelUp}
             groupByLabel={groupBy === "branch" ? "Branch" : groupBy === "poi" ? "POI" : "Kategori Event"}
             totalPlan={totalPlan} totalAchieved={totalAchieved} achievementPct={achievementPct} gap={gap}
-            im3Plan={im3Plan} triPlan={triPlan} im3Rows={im3Rows} triRows={triRows}
+            im3Plan={im3Plan} triPlan={triPlan} im3Rows={im3Rows} triRows={triRows} allRows={allRows} isPostRestructure={isPostRestructure}
             finByBrand={finByBrand}
             distMode={distMode} setDistMode={setDistMode} distPoi={distPoi} distCategory={distCategory} distBrand={distBrand}
             topPerformer={topPerformer} topContributor={topContributor}
@@ -568,7 +601,7 @@ function PosterScaler({ children }) {
  * DOM-nya langsung jadi PNG. */
 const ReportPoster = forwardRef(function ReportPoster({
   regionLabel, monthLabelUp, groupByLabel, totalPlan, totalAchieved, achievementPct, gap,
-  im3Plan, triPlan, im3Rows, triRows,
+  im3Plan, triPlan, im3Rows, triRows, allRows, isPostRestructure,
   finByBrand, distMode, setDistMode, distPoi, distCategory, distBrand, topPerformer, topContributor,
 }, ref) {
   const NAVY = "#0D1B3E";
@@ -671,10 +704,19 @@ const ReportPoster = forwardRef(function ReportPoster({
         {/* 2. Event Achievement per Branch - sekarang full-width (row
             sendiri) krn Card #1 di atas sudah jauh lebih lebar stlh 4 donut
             digabung. */}
-        <PosterCard icon={BarChart3} accent="#7C3AED" title={`2. EVENT ACHIEVEMENT PER ${groupByLabel.toUpperCase()}`} legend>
-          <PosterBranchChart logo="im3" label="IM3" accent="#0D1B3E" barAccent={BRAND_COLOR.im3} total={im3Plan} rows={im3Rows} />
-          <div style={{ height: 1, background: "#EDEFF5", margin: "8px 0" }} />
-          <PosterBranchChart logo="3ID" label="TRI" accent="#0D1B3E" barAccent={BRAND_COLOR.tri} total={triPlan} rows={triRows} />
+        <PosterCard icon={BarChart3} accent="#7C3AED" title={`2. EVENT ACHIEVEMENT PER ${groupByLabel.toUpperCase()}`} legend={!isPostRestructure}>
+          {isPostRestructure ? (
+            // Setelah restrukturisasi (lihat RESTRUCTURE_MONTH) semua event
+            // sudah dicatat gabungan brand="both" - breakdown IM3/3ID di
+            // sini jadi identik/percuma, jadi cukup 1 chart gabungan.
+            <PosterBranchChart logo={null} label="GABUNGAN (IM3 + 3ID)" accent="#0D1B3E" barAccent={BRAND_COLOR.both} total={totalPlan} rows={allRows} />
+          ) : (
+            <>
+              <PosterBranchChart logo="im3" label="IM3" accent="#0D1B3E" barAccent={BRAND_COLOR.im3} total={im3Plan} rows={im3Rows} />
+              <div style={{ height: 1, background: "#EDEFF5", margin: "8px 0" }} />
+              <PosterBranchChart logo="3ID" label="TRI" accent="#0D1B3E" barAccent={BRAND_COLOR.tri} total={triPlan} rows={triRows} />
+            </>
+          )}
         </PosterCard>
       </div>
 
@@ -691,16 +733,23 @@ const ReportPoster = forwardRef(function ReportPoster({
         <div className="ap-fin" style={{ minWidth: 0 }}>
           <PosterCard icon={Wallet} accent="#2E7D32" title="3. FINANCIAL SUMMARY PER BRAND (REGION)">
             <div style={{ display: "flex", flexDirection: "column", gap: 10, height: "100%", justifyContent: "center" }}>
-              <FinBrandRow logo={BRAND_LOGO.IM3} label="IM3" data={finByBrand.im3} accent={BRAND_COLOR.im3} />
-              <div style={{ height: 1, background: "#EDEFF5" }} />
-              <FinBrandRow logo={BRAND_LOGO["3ID"]} label="3ID" data={finByBrand.tri} accent={BRAND_COLOR.tri} />
+              {!isPostRestructure && (
+                <>
+                  <FinBrandRow logo={BRAND_LOGO.IM3} label="IM3" data={finByBrand.im3} accent={BRAND_COLOR.im3} />
+                  <div style={{ height: 1, background: "#EDEFF5" }} />
+                  <FinBrandRow logo={BRAND_LOGO["3ID"]} label="3ID" data={finByBrand.tri} accent={BRAND_COLOR.tri} />
+                </>
+              )}
               {/* Kartu ke-3 utk event brand="both" (IM3+3ID sekaligus) -
                   TIDAK dibagi/diduplikasi ke baris IM3/3ID di atas (lihat
                   komentar finByBrand) krn cost/revenue-nya memang 1 angka
-                  gabungan per event, bukan pecahan per brand. */}
-              {(finByBrand.both.sp > 0 || finByBrand.both.fwa > 0 || finByBrand.both.cost > 0 || finByBrand.both.rev > 0) && (
+                  gabungan per event, bukan pecahan per brand. Setelah
+                  restrukturisasi (isPostRestructure) ini jadi SATU-SATUNYA
+                  baris yg ditampilkan - baris IM3/3ID di atas disembunyikan
+                  krn selalu nol (lihat RESTRUCTURE_MONTH). */}
+              {(isPostRestructure || finByBrand.both.sp > 0 || finByBrand.both.fwa > 0 || finByBrand.both.cost > 0 || finByBrand.both.rev > 0) && (
                 <>
-                  <div style={{ height: 1, background: "#EDEFF5" }} />
+                  {!isPostRestructure && <div style={{ height: 1, background: "#EDEFF5" }} />}
                   <FinBrandRow logo={null} label="BOTH BRAND" data={finByBrand.both} accent={BRAND_COLOR.both} />
                 </>
               )}
@@ -889,13 +938,39 @@ function PosterStatMini({ icon: Icon, color, label, value }) {
 function PosterBranchChart({ label, accent, barAccent, total, rows }) {
   const max = Math.max(1, ...rows.flatMap((r) => [r.target, r.achieved]));
   const H = 60;
+  // FIX (chart gabungan utk bulan setelah restrukturisasi, lihat
+  // RESTRUCTURE_MONTH): dulu badge kiri SELALU render logo IM3/3ID (fallback
+  // ke 3ID kalau label bukan "IM3") - skrg kalau label bukan salah satu dari
+  // 2 brand itu (mis. "GABUNGAN (IM3 + 3ID)"), tampilkan badge bulat netral
+  // bertuliskan singkatan, bukan logo brand yg salah.
+  const isBrandLabel = label === "IM3" || label === "3ID";
+  // FIX (permintaan user - "yang bulat itu ganti jadi actual / plan baru
+  // ada circular percent buat dengan sangat bagus untuk uinya warna bar
+  // progressnya juga teal"): badge "ALL" versi gabungan (post-restrukturisasi)
+  // dulu cuma lingkaran teks statis "ALL" - sekarang diganti ring progress
+  // circular (warna teal, sama kayak BRAND_COLOR.both) yg nunjukin %
+  // Actual/Plan gabungan beneran, bukan sekadar label.
+  const sumTarget = rows.reduce((s, r) => s + (r.target || 0), 0);
+  const sumAchieved = rows.reduce((s, r) => s + (r.achieved || 0), 0);
+  const combinedPct = sumTarget > 0 ? Math.round((sumAchieved / sumTarget) * 100) : 0;
   return (
     <div style={{ display: "flex", alignItems: "flex-start", gap: 10 }}>
-      <div style={{ width: 66, flexShrink: 0, textAlign: "center", paddingTop: 2 }}>
+      <div style={{ width: isBrandLabel ? 66 : 84, flexShrink: 0, textAlign: "center", paddingTop: 2 }}>
         <div style={{ display: "flex", justifyContent: "center", marginBottom: 3 }}>
-          <PosterLogo src={BRAND_LOGO[label === "IM3" ? "IM3" : "3ID"]} alt={label} h={18} />
+          {isBrandLabel ? (
+            <PosterLogo src={BRAND_LOGO[label]} alt={label} h={18} />
+          ) : (
+            <MiniCircleProgress pct={combinedPct} color="#0D9488" size={58} />
+          )}
         </div>
-        <div style={{ fontSize: 8.5, color: "#8A93A8", fontWeight: 700 }}>({total} Event)</div>
+        {isBrandLabel ? (
+          <div style={{ fontSize: 8.5, color: "#8A93A8", fontWeight: 700 }}>({total} Event)</div>
+        ) : (
+          <>
+            <div style={{ fontSize: 8.5, color: "#8A93A8", fontWeight: 700 }}>({total} Event)</div>
+            <div style={{ fontSize: 8, color: "#0D9488", fontWeight: 800, marginTop: 1 }}>{fmtInt(sumAchieved)} / {fmtInt(sumTarget)}</div>
+          </>
+        )}
       </div>
       <div style={{ flex: 1, display: "flex", alignItems: "flex-end", gap: 14, height: H + 30, overflowX: "auto" }}>
         {rows.length === 0 && <div style={{ color: "#8A93A8", fontSize: 11 }}>Belum ada data.</div>}
@@ -908,6 +983,30 @@ function PosterBranchChart({ label, accent, barAccent, total, rows }) {
             <div style={{ fontSize: 8, color: "#5A6478", fontWeight: 700, marginTop: 4, textAlign: "center", lineHeight: 1.15, maxWidth: 50 }}>{r.name}</div>
           </div>
         ))}
+      </div>
+    </div>
+  );
+}
+/** Ring progress mungil (Actual/Plan %) - dipakai sbg pengganti badge "ALL"
+ * statis di PosterBranchChart versi gabungan (lihat FIX di atasnya). Gaya
+ * ring-nya sama dgn MiniDonut (stroke rounded, background ring abu muda)
+ * tapi diperkecil & warnanya FIXED teal (bukan merah/oranye/biru spt
+ * MiniDonut yg warnanya berubah sesuai threshold pct). */
+function MiniCircleProgress({ pct, color, size = 58 }) {
+  const r = (size - 10) / 2;
+  const c = 2 * Math.PI * r;
+  const filled = Math.max(0, Math.min(100, pct)) / 100 * c;
+  const cx = size / 2, cy = size / 2;
+  return (
+    <div style={{ position: "relative", width: size, height: size }}>
+      <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`}>
+        <circle cx={cx} cy={cy} r={r} fill="none" stroke="#E3F3F0" strokeWidth={6} />
+        <circle cx={cx} cy={cy} r={r} fill="none" stroke={color} strokeWidth={6}
+          strokeDasharray={`${filled} ${c - filled}`} strokeLinecap="round"
+          transform={`rotate(-90 ${cx} ${cy})`} />
+      </svg>
+      <div style={{ position: "absolute", inset: 0, display: "flex", alignItems: "center", justifyContent: "center" }}>
+        <div style={{ fontSize: 12.5, fontWeight: 900, color: "#0D1117" }}>{pct}%</div>
       </div>
     </div>
   );
