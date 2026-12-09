@@ -8006,7 +8006,16 @@ export default function DSE_ProdAR({ theme, profile, onBack, category = "dse", s
   const handleSaveAllDirty = async () => {
     const codes = Object.keys(dirty).filter((c) => dirty[c]);
     const results = [];
-    for (const c of codes) results.push(await handleSaveDse(c, undefined, { silentSuccessAnim: true })); // eslint-disable-line no-await-in-loop
+    // FIX (2026-12-09 - laporan user: "pekanbaru pakai email sama utk semua
+    // mc, saat mengisi qty sp dia kembali muncul utk penjualan tanggal 1
+    // nya"): handleSaveAllDirty ("Simpan Semua") KELEWAT dari fix identityOnly
+    // yg sudah dipasang di 7 tombol Simpan individual lain - loop ini manggil
+    // handleSaveDse TANPA identityOnly, jadi di Full Month (periodMode==="bulan")
+    // tetap nulis blok upsert mf_dse_prod_ar (lihat komentar di handleSaveDse)
+    // yg bikin baris palsu "tanggal 1" terisi nilai agregat bulanan lagi -
+    // sama persis gejalanya dgn bug asli, cuma triggernya "Simpan Semua"
+    // bukan Simpan per-DSE.
+    for (const c of codes) results.push(await handleSaveDse(c, undefined, { silentSuccessAnim: true, identityOnly: periodMode === "bulan" })); // eslint-disable-line no-await-in-loop
     const failCount = results.filter((r) => r === false).length;
     if (failCount === 0 && codes.length > 0) {
       showToast(`Semua perubahan tersimpan dengan aman (${codes.length} DSE).`, "ok");
