@@ -529,9 +529,23 @@ export default function CombinedEmailExport({ theme }) {
     const { idxCode, idxLabel, idxEmail, error } = detectFlatColumns(role, sheetRowsRaw[0]);
     if (error) return { ok: false, error };
 
-    let addedCount = 0, skippedCount = 0, notFoundCount = 0, touched = 0, autoCreatedCount = 0;
+    let addedCount = 0, skippedCount = 0, notFoundCount = 0, touched = 0, autoCreatedCount = 0, removedCount = 0;
     const notFoundSample = [];
     let lastCode = "";
+    // SYNC-DELETE (permintaan user - "jika emailnya sudah tidak ada di
+    // uploadan excel terbaru maka dia akan dibersihkan dari role tersebut"):
+    // dulu upload ini MURNI nambah/update (upsert), tidak pernah menghapus -
+    // jadi email lama yg sudah dihapus dari file Excel tapi masih ada di DB
+    // (karena pernah diupload/ditambah manual sebelumnya) tetap nyangkut
+    // selamanya. Sekarang utk tiap kode (Partner/Circle/Region) yang MUNCUL
+    // di file ini, kita catat SEMUA email yg beneran tercantum di file utk
+    // kode itu (touchedMappingIds + seenByMapping) - di akhir, email AKTIF
+    // di DB utk kode itu yg TIDAK ada di catatan tsb akan dihapus. Kode yang
+    // SAMA SEKALI tidak disebut di file (tidak ter-upload sheet-nya) TETAP
+    // tidak disentuh sama sekali - supaya upload partial/sebagian kode tidak
+    // sengaja menghapus data kode lain yang memang tidak dimaksud diubah.
+    const touchedMappingIds = new Set();
+    const seenByMapping = new Map(); // mapping.id -> Set(email lowercase)
     for (let i = 1; i < sheetRowsRaw.length; i++) {
       const line = sheetRowsRaw[i];
       const codeCell = String(line[idxCode] || "").trim();
@@ -551,13 +565,17 @@ export default function CombinedEmailExport({ theme }) {
         }
       }
       if (!mapping) { notFoundCount++; if (notFoundSample.length < 5) notFoundSample.push(codeRaw); continue; }
+      touchedMappingIds.add(mapping.id);
       const labelRaw = idxLabel >= 0 ? String(line[idxLabel] || "").trim() : "";
       const emailCell = String(line[idxEmail] || "").trim();
       if (!emailCell) continue;
       const pieces = splitEmailCell(emailCell);
       if (!pieces.length) { skippedCount++; continue; }
       touched++;
+      if (!seenByMapping.has(mapping.id)) seenByMapping.set(mapping.id, new Set());
+      const seenSet = seenByMapping.get(mapping.id);
       for (const piece of pieces) {
+        seenSet.add(piece.email);
         const label = pieces.length > 1 && piece.label ? piece.label.toUpperCase() : (labelRaw || piece.label || null);
         const { error } = await supabase.from(role.emailsTable)
           .upsert({ mapping_id: mapping.id, email: piece.email, label, active: true }, { onConflict: "mapping_id,email" })
@@ -566,7 +584,19 @@ export default function CombinedEmailExport({ theme }) {
         addedCount++;
       }
     }
-    return { ok: true, addedCount, skippedCount, notFoundCount, touched, notFoundSample, autoCreatedCount };
+    for (const mappingId of touchedMappingIds) {
+      const seenSet = seenByMapping.get(mappingId) || new Set();
+      const { data: currentRows } = await supabase.from(role.emailsTable)
+        .select("id, email").eq("mapping_id", mappingId).eq("active", true);
+      const staleIds = (currentRows || [])
+        .filter((r) => !seenSet.has(String(r.email || "").toLowerCase()))
+        .map((r) => r.id);
+      if (staleIds.length) {
+        const { error: delErr } = await supabase.from(role.emailsTable).delete().in("id", staleIds);
+        if (!delErr) removedCount += staleIds.length;
+      }
+    }
+    return { ok: true, addedCount, skippedCount, notFoundCount, touched, notFoundSample, autoCreatedCount, removedCount };
   };
 
   const processSheet = async (roleKey, sheetRowsRaw) => {
@@ -593,7 +623,7 @@ export default function CombinedEmailExport({ theme }) {
       return { ok: false, error: `Kolom wajib (${isMc ? "District/MC" : "Branch/Area"} & Email) tidak ditemukan.` };
     }
 
-    let addedCount = 0, skippedCount = 0, notFoundCount = 0, touched = 0;
+    let addedCount = 0, skippedCount = 0, notFoundCount = 0, touched = 0, removedCount = 0;
     const notFoundSample = [];
     // BUG FIX (audit user - "di filenya ada email ... mengapa belum ada ya
     // untuk ini", padahal baris itu ADA di file): kolom District/MC (atau
@@ -608,6 +638,12 @@ export default function CombinedEmailExport({ theme }) {
     // lastCode dibawa dari baris terakhir yang terisi, direset otomatis tiap
     // kali ketemu baris dengan kolom District/MC/Branch/Area terisi lagi.
     let lastCode = "";
+    // SYNC-DELETE (permintaan user - "jika emailnya sudah tidak ada di
+    // uploadan excel terbaru maka dia akan dibersihkan dari role tersebut"):
+    // sama persis pola & alasannya spt di processFlatSheet - lihat komentar
+    // panjang di sana. Cuma utk MC/Area yg sedang disebut di file ini.
+    const touchedMappingIds = new Set();
+    const seenByMapping = new Map(); // mapping.id -> Set(email lowercase)
     for (let i = 1; i < sheetRowsRaw.length; i++) {
       const line = sheetRowsRaw[i];
       const codeCell = String(line[idxCode] || "").trim();
@@ -633,7 +669,11 @@ export default function CombinedEmailExport({ theme }) {
         .upsert(payload, { onConflict: isMc ? "mc" : "branch" }).select().single();
       if (mapErr) { skippedCount += pieces.length; continue; }
       touched++;
+      touchedMappingIds.add(mapping.id);
+      if (!seenByMapping.has(mapping.id)) seenByMapping.set(mapping.id, new Set());
+      const seenSet = seenByMapping.get(mapping.id);
       for (const piece of pieces) {
+        seenSet.add(piece.email);
         const label = pieces.length > 1 && piece.label ? piece.label.toUpperCase() : (labelRaw || piece.label || null);
         const { error } = await supabase.from(emailsTable)
           .upsert({ mapping_id: mapping.id, email: piece.email, label, active: true }, { onConflict: "mapping_id,email" })
@@ -642,7 +682,19 @@ export default function CombinedEmailExport({ theme }) {
         addedCount++;
       }
     }
-    return { ok: true, addedCount, skippedCount, notFoundCount, touched, notFoundSample };
+    for (const mappingId of touchedMappingIds) {
+      const seenSet = seenByMapping.get(mappingId) || new Set();
+      const { data: currentRows } = await supabase.from(emailsTable)
+        .select("id, email").eq("mapping_id", mappingId).eq("active", true);
+      const staleIds = (currentRows || [])
+        .filter((r) => !seenSet.has(String(r.email || "").toLowerCase()))
+        .map((r) => r.id);
+      if (staleIds.length) {
+        const { error: delErr } = await supabase.from(emailsTable).delete().in("id", staleIds);
+        if (!delErr) removedCount += staleIds.length;
+      }
+    }
+    return { ok: true, addedCount, skippedCount, notFoundCount, touched, notFoundSample, removedCount };
   };
 
   // TAHAP 1: file baru dipilih - cuma PARSE & TEBAK role per sheet,
@@ -703,7 +755,7 @@ export default function CombinedEmailExport({ theme }) {
       setUploadProgress({ done: 0, total: totalSheets, label: "Memulai…" });
 
       const sheets = [];
-      let grandAdded = 0, grandSkipped = 0, grandNotFound = 0, sheetsSkipped = 0;
+      let grandAdded = 0, grandSkipped = 0, grandNotFound = 0, sheetsSkipped = 0, grandRemoved = 0;
       let doneCount = 0;
       for (const sh of pendingUpload.sheets) {
         if (!sh.roleKey) {
@@ -725,17 +777,17 @@ export default function CombinedEmailExport({ theme }) {
           sheets.push({ name: sh.name, status: "failed", role: role.label, error: res.error });
           continue;
         }
-        grandAdded += res.addedCount; grandSkipped += res.skippedCount; grandNotFound += res.notFoundCount;
+        grandAdded += res.addedCount; grandSkipped += res.skippedCount; grandNotFound += res.notFoundCount; grandRemoved += (res.removedCount || 0);
         sheets.push({
           name: sh.name, status: "done", role: role.label,
           added: res.addedCount, touched: res.touched, skipped: res.skippedCount,
-          notFound: res.notFoundCount, notFoundSample: res.notFoundSample,
+          notFound: res.notFoundCount, notFoundSample: res.notFoundSample, removed: res.removedCount || 0,
         });
       }
       setUploadProgress({ done: totalSheets, total: totalSheets, label: "Selesai." });
-      setUploadResult({ grandAdded, grandSkipped, grandNotFound, sheetsSkipped, sheets });
+      setUploadResult({ grandAdded, grandSkipped, grandNotFound, sheetsSkipped, grandRemoved, sheets });
       setToast({
-        msg: `Upload selesai — ${grandAdded} email ditambahkan${grandNotFound ? `, ${grandNotFound} baris gagal (MC/Area tidak ditemukan)` : ""}${grandSkipped ? `, ${grandSkipped} baris dilewati` : ""}. Lihat rincian di bawah.`,
+        msg: `Upload selesai — ${grandAdded} email ditambahkan${grandRemoved ? `, ${grandRemoved} email dibersihkan (tidak ada lagi di file)` : ""}${grandNotFound ? `, ${grandNotFound} baris gagal (MC/Area tidak ditemukan)` : ""}${grandSkipped ? `, ${grandSkipped} baris dilewati` : ""}. Lihat rincian di bawah.`,
         type: grandNotFound ? "warn" : "ok",
       });
       setPendingUpload(null);
@@ -900,6 +952,16 @@ export default function CombinedEmailExport({ theme }) {
                   <div style={{ fontSize: 20, fontWeight: 800, color: t.red, fontVariantNumeric: "tabular-nums" }}>{uploadResult.grandNotFound}</div>
                   <div style={{ fontSize: 10.5, fontWeight: 700, color: t.mid, textTransform: "uppercase", letterSpacing: 0.3 }}>MC/Area tidak ditemukan</div>
                 </div>
+                {/* UPDATE (permintaan user - "jika emailnya sudah tidak
+                    ada di uploadan excel terbaru maka dia akan dibersihkan
+                    dari role tersebut"): kartu baru nunjukin berapa email
+                    LAMA yg ikut DIHAPUS krn sudah tidak ada lagi di file
+                    yang baru diupload (lihat sync-delete di processSheet/
+                    processFlatSheet). */}
+                <div style={{ flex: "1 1 120px", borderRadius: 10, background: t.inputBd, padding: "10px 12px" }}>
+                  <div style={{ fontSize: 20, fontWeight: 800, color: t.hi, fontVariantNumeric: "tabular-nums" }}>{uploadResult.grandRemoved || 0}</div>
+                  <div style={{ fontSize: 10.5, fontWeight: 700, color: t.mid, textTransform: "uppercase", letterSpacing: 0.3 }}>Email dibersihkan</div>
+                </div>
               </div>
               <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
                 {uploadResult.sheets.map((sh, i) => {
@@ -909,6 +971,7 @@ export default function CombinedEmailExport({ theme }) {
                   if (sh.status === "done") {
                     const unitLabel = sh.role === "Admin MC" ? "MC" : sh.role === "Admin Area" ? "Area" : sh.role === "Partner Level" ? "Partner" : sh.role === "Circle" ? "Circle" : sh.role === "Region Level" ? "Region" : sh.role;
                     const parts = [`${sh.added} email pada ${sh.touched} ${unitLabel}`];
+                    if (sh.removed) parts.push(`${sh.removed} email dibersihkan (tidak ada lagi di file)`);
                     if (sh.skipped) parts.push(`${sh.skipped} dilewati`);
                     if (sh.notFound) parts.push(`${sh.notFound} tidak ditemukan${sh.notFoundSample?.length ? ` (${sh.notFoundSample.join(", ")}${sh.notFound > sh.notFoundSample.length ? ", ..." : ""})` : ""}`);
                     detail = parts.join(" · ");
