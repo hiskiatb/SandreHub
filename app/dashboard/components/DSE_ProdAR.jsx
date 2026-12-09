@@ -3979,7 +3979,7 @@ function DseInputRow({ t, isCardView, dse, entry, onEntryChange, onIdentityChang
       // "tanggal 1" (bukan hari sungguhan), jadi identityOnly:true biar
       // ga ikut nulis baris mf_dse_prod_ar palsu (lihat komentar di
       // handleSaveDse) - Daily (Nov dst.) TETAP gabung spt semula.
-      const ok = await onSave(dse.dse_code, { dse_status: "Vacant" }, { identityOnly: infoFullMonthPreNov });
+      const ok = await onSave(dse.dse_code, { dse_status: "Vacant" }, { identityOnly: periodMode === "bulan" /* FIX: dulu infoFullMonthPreNov, salah krn false di bulan Nov itu sendiri - lihat komentar di renderSaveButton */ });
       if (ok) { onIdentityChange(dse.dse_code, "dse_status", "Vacant"); setVacantConfirmOpen(false); }
     } finally {
       setVacantSaving(false);
@@ -3988,7 +3988,7 @@ function DseInputRow({ t, isCardView, dse, entry, onEntryChange, onIdentityChang
   const confirmOjt = async () => {
     setOjtSaving(true);
     try {
-      const ok = await onSave(dse.dse_code, { dse_status: "Interview" }, { identityOnly: infoFullMonthPreNov });
+      const ok = await onSave(dse.dse_code, { dse_status: "Interview" }, { identityOnly: periodMode === "bulan" /* FIX: dulu infoFullMonthPreNov, salah krn false di bulan Nov itu sendiri - lihat komentar di renderSaveButton */ });
       if (ok) { onIdentityChange(dse.dse_code, "dse_status", "Interview"); setOjtConfirmOpen(false); }
     } finally {
       setOjtSaving(false);
@@ -3997,7 +3997,7 @@ function DseInputRow({ t, isCardView, dse, entry, onEntryChange, onIdentityChang
   const confirmHapusNama = async () => {
     setHapusNamaSaving(true);
     try {
-      const ok = await onSave(dse.dse_code, { ds_name: "" }, { identityOnly: infoFullMonthPreNov });
+      const ok = await onSave(dse.dse_code, { ds_name: "" }, { identityOnly: periodMode === "bulan" /* FIX: dulu infoFullMonthPreNov, salah krn false di bulan Nov itu sendiri - lihat komentar di renderSaveButton */ });
       if (ok) { onIdentityChange(dse.dse_code, "ds_name", ""); setHapusNamaConfirmOpen(false); }
     } finally {
       setHapusNamaSaving(false);
@@ -4148,7 +4148,7 @@ function DseInputRow({ t, isCardView, dse, entry, onEntryChange, onIdentityChang
       // pre-November): sama alasannya kaya confirmVacant/confirmOjt di
       // atas - identityOnly:true KHUSUS pas lagi di Full Month bulan
       // sebelum November, biar ga ikut nulis baris mf_dse_prod_ar palsu.
-      const ok = await onSave(dse.dse_code, overridePatch, { identityOnly: infoFullMonthPreNov });
+      const ok = await onSave(dse.dse_code, overridePatch, { identityOnly: periodMode === "bulan" /* FIX: dulu infoFullMonthPreNov, salah krn false di bulan Nov itu sendiri - lihat komentar di renderSaveButton */ });
       if (ok) {
         onIdentityChange(dse.dse_code, "ds_name", draft);
         if (isFirstFill || (namaVal && nmIsNewPerson === true)) onIdentityChange(dse.dse_code, "join_date", nmJoinDate);
@@ -4352,7 +4352,20 @@ function DseInputRow({ t, isCardView, dse, entry, onEntryChange, onIdentityChang
   // (34px/12.5px, lihat footer editPopupPortal) jadi 2 tombol ga sejajar
   // persis. Disamain ke 34px/12.5px biar footer-nya rapi & konsisten.
   const renderSaveButton = (full, onAfterSaved) => (!readOnly || infoFullMonthPreNov) && (
-    <button onClick={async () => { const ok = await onSave(dse.dse_code); if (ok && onAfterSaved) onAfterSaved(); }} disabled={saving || !dirty}
+    // FIX KRITIS #2 (laporan user - "coba isi qty jdi bertambah jg tgl 1
+    // nya", MC Lahat & lainnya, msh kejadian 9 Des 2026 SETELAH fix
+    // pertama di atas di-deploy): fix pertama (komentar panjang di atas)
+    // KELIRU pakai `infoFullMonthPreNov` sbg syarat identityOnly.
+    // `infoFullMonthPreNov` = (infoPeriod < "2026-11") - JUSTRU FALSE utk
+    // bulan November itu sendiri (lihat deklarasinya)! Padahal fitur Qty
+    // SP override (showNovQtyOverride) dibikin KHUSUS utk Full Month +
+    // November, dan di situ `entryDate` TETAP placeholder "tanggal 1"
+    // palsu persis spt bulan2 lain - jadi bahaya baris palsu ke
+    // mf_dse_prod_ar TETAP ada di November, cuma identityOnly-nya kebetulan
+    // jadi false lagi krn salah pilih variabel. Syarat yg benar: cukup
+    // periodMode==="bulan" (SELALU true di Full Month, bulan apapun),
+    // sama persis dgn pola yg dipakai di ArPiutangInput onConfirmSave.
+    <button onClick={async () => { const ok = await onSave(dse.dse_code, undefined, { identityOnly: periodMode === "bulan" }); if (ok && onAfterSaved) onAfterSaved(); }} disabled={saving || !dirty}
       style={{ display: "flex", alignItems: "center", gap: 6, height: 34, padding: "0 12px", borderRadius: 8, border: "none", background: dirty ? t.teal : t.inputBg, color: dirty ? "#fff" : t.lo, fontSize: 12.5, fontWeight: 700, cursor: dirty && !saving ? "pointer" : "default", opacity: saving ? 0.6 : 1, flexShrink: 0, width: full ? "100%" : undefined, justifyContent: full ? "center" : undefined }}>
       {saving ? <Loader2 size={13} className="spin" /> : <Save size={13} />} Simpan
     </button>
