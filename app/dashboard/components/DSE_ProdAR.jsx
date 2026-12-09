@@ -6892,6 +6892,18 @@ export default function DSE_ProdAR({ theme, profile, onBack, category = "dse", s
   const dirtyRef = useRef({});
   const entriesRef = useRef({});
   const lastEntryContextKeyRef = useRef(null);
+  // FIX (permintaan user - "perlu loading yang benar2 membantu agar
+  // mereka melihat data jika datanya sudah benar2 siap"): loadDseAndEntries
+  // (beda dgn loadRegionSummary yg sudah pakai pola ini) TIDAK pernah
+  // membatalkan/mengabaikan response yg sudah usang - kalau efek ini
+  // kepanggil 2x beruntun (StrictMode, ganti filter cepat2, dst) & request
+  // LAMA baru resolve SETELAH request BARU, hasil lama itu bisa menimpa
+  // state belakangan -> user bisa lihat angka yg "mundur"/beda2 tiap
+  // reload, padahal datanya sendiri di DB konsisten. dseReqRef dipakai
+  // persis spt regionSummaryReqRef: tiap panggilan dapat id baru, response
+  // yg id-nya sudah bukan yg terbaru diabaikan total (tidak commit ke
+  // state sama sekali).
+  const dseReqRef = useRef(0);
   useEffect(() => { dirtyRef.current = dirty; }, [dirty]);
   useEffect(() => { entriesRef.current = entries; }, [entries]);
   const [savingCode, setSavingCode] = useState(null);
@@ -7431,6 +7443,7 @@ export default function DSE_ProdAR({ theme, profile, onBack, category = "dse", s
   useEffect(() => { if (showAllRegions) loadRegionSummary(); }, [showAllRegions, loadRegionSummary]);
 
   const loadDseAndEntries = useCallback(async () => {
+    const reqId = ++dseReqRef.current;
     setLoadingDse(true);
     // FIX (lanjutan - lihat komentar di deklarasi dirtyRef/entriesRef di
     // atas): cuma aman mempertahankan draft yg belum disimpan kalau
@@ -7478,6 +7491,9 @@ export default function DSE_ProdAR({ theme, profile, onBack, category = "dse", s
         dses.push(...(pageData || []));
         if (!pageData || pageData.length < PAGE) break;
       }
+      // Request lama (sudah ditimpa request lebih baru) - abaikan hasilnya
+      // total, jangan sentuh state sama sekali (lihat komentar dseReqRef).
+      if (reqId !== dseReqRef.current) return;
       setDseList(dses);
 
       const codes = (dses || []).map((r) => r.dse_code);
@@ -7557,6 +7573,7 @@ export default function DSE_ProdAR({ theme, profile, onBack, category = "dse", s
               });
             }
           }
+          if (reqId !== dseReqRef.current) return;
           setEntries((prevE) => mergeWithDirtyDrafts(map));
           if (!preserveDirtyDrafts) setDirty({});
           setPrevAr({});
@@ -7599,6 +7616,7 @@ export default function DSE_ProdAR({ theme, profile, onBack, category = "dse", s
         ]);
         if (e2) throw e2;
         if (e3) throw e3;
+        if (reqId !== dseReqRef.current) return;
         const map = {};
         const uploaderIds = new Set();
         (prod || []).forEach((r) => {
@@ -7627,16 +7645,19 @@ export default function DSE_ProdAR({ theme, profile, onBack, category = "dse", s
           setProfilesMap({});
         }
       } else {
+        if (reqId !== dseReqRef.current) return;
         setEntries((preserveDirtyDrafts && Object.keys(dirtyRef.current).length) ? mergeWithDirtyDrafts({}) : {});
         setPrevAr({});
         setProfilesMap({});
       }
+      if (reqId !== dseReqRef.current) return;
       setIdentity({});
       if (!preserveDirtyDrafts) setDirty({});
     } catch (e) {
+      if (reqId !== dseReqRef.current) return;
       showToast(e.message || "Gagal memuat daftar DSE.", "error");
     } finally {
-      setLoadingDse(false);
+      if (reqId === dseReqRef.current) setLoadingDse(false);
     }
   }, [isSPM, isMPX, regionFilter, branchFilter, partnerFilter, mcFilter, entryDate, isRangeMode, sortedSelectedDates]);
 
