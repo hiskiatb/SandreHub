@@ -4685,11 +4685,23 @@ function DseInputRow({ t, isCardView, dse, entry, onEntryChange, onIdentityChang
                   ga perlu digerbang readOnly - selalu tampil kapanpun
                   mode Full Month aktif. */}
               <div style={{ marginTop: 12, padding: 12, borderRadius: 12, border: `1px dashed ${t.inputBd}`, background: t.sub }}>
-                <div style={{ fontSize: 11.5, color: t.mid, marginBottom: 8, lineHeight: 1.45 }}>Untuk mencatat atau mengubah data penjualan <b>{label}</b>, silakan beralih ke menu <b>Daily</b> dan pilih tanggal yang sesuai untuk mencatat data tersebut.</div>
-                <button onClick={() => onPickDate?.(todayISO())}
-                  style={{ width: "100%", display: "flex", alignItems: "center", justifyContent: "center", gap: 7, height: 34, borderRadius: 9, border: "none", background: t.teal, color: "#fff", fontSize: 12.5, fontWeight: 700, cursor: "pointer", fontFamily: FONT }}>
-                  <Calendar size={14} /> Catat Penjualan {label}
-                </button>
+                <div style={{ fontSize: 11.5, color: t.mid, marginBottom: (tabKey === "sp" && showNovQtyOverride) ? 0 : 8, lineHeight: 1.45 }}>Untuk mencatat atau mengubah data penjualan <b>{label}</b>, silakan beralih ke menu <b>Daily</b> dan pilih tanggal yang sesuai untuk mencatat data tersebut.</div>
+                {/* UPDATE (permintaan user 2026-12-09 - "hilangkan saja
+                    button catat penjualan SP di november"): khusus tab SP
+                    & arMonth November 2026 (showNovQtyOverride) - tombol
+                    "Catat Penjualan SP" ini disembunyikan, karena
+                    membingungkan berdampingan dgn kotak "Total Qty SP
+                    November 2026" di bawahnya (user cuma mau isi Qty di
+                    sini, bukan diarahkan ke Daily). Teks penjelasan di atas
+                    TETAP tampil (Nilai SP/Rp tetap diedit lewat Daily),
+                    tombolnya saja yg hilang. Tab lain (FWA/Voucher/Saldo)
+                    & bulan lain tidak terpengaruh. */}
+                {!(tabKey === "sp" && showNovQtyOverride) && (
+                  <button onClick={() => onPickDate?.(todayISO())}
+                    style={{ width: "100%", display: "flex", alignItems: "center", justifyContent: "center", gap: 7, height: 34, borderRadius: 9, border: "none", background: t.teal, color: "#fff", fontSize: 12.5, fontWeight: 700, cursor: "pointer", fontFamily: FONT }}>
+                    <Calendar size={14} /> Catat Penjualan {label}
+                  </button>
+                )}
               </div>
               {/* BARU (permintaan user 2026-12-09 - "khusus november dia
                   bisa put qty nya di full month... amount tetap di daily,
