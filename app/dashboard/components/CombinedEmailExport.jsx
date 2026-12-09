@@ -40,6 +40,29 @@ import UserManagementSummaryModal from "./UserManagementSummaryModal";
 
 const FONT = `"DM Sans",-apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",system-ui,sans-serif`;
 
+// FIX KRITIS (laporan user - upload balik file export sendiri selalu
+// "MC/Area tidak ditemukan" utk SEMUA baris di SEMUA sheet, walau MC/Area-
+// nya valid): setiap query di komponen ini ke mf_dse_database/mapping/
+// emails table dipanggil TANPA paginasi (`.select(...)` polos) - Supabase/
+// PostgREST diam2 memotong hasil ke MAKS 1000 baris per request kalau tidak
+// di-`.range()`. mf_dse_database SENDIRI sudah 1105+ baris aktif, jadi
+// dseRefMap/byCode/knownByKey yg dibangun dari query ini cuma kebagian
+// SEBAGIAN MC/Area (potongan 1000 pertama, urutannya tidak terjamin) -
+// MC/Area yg kebetulan jatuh di luar potongan itu SELALU gagal dicocokkan,
+// persis gejala yg dilaporkan. Pola paginasi ini SAMA PERSIS dgn yg sudah
+// dipakai di loadDseAndEntries (DSE_ProdAR.jsx) utk masalah yg sama persis.
+async function fetchAllPaged(queryBuilderFn) {
+  const PAGE = 1000;
+  const all = [];
+  for (let from = 0; ; from += PAGE) {
+    const { data, error } = await queryBuilderFn().range(from, from + PAGE - 1);
+    if (error) throw error;
+    all.push(...(data || []));
+    if (!data || data.length < PAGE) break;
+  }
+  return all;
+}
+
 // Pecah 1 sel email yang berisi beberapa alamat (dipisah koma/titik-koma),
 // masing2 boleh ada anotasi "(label)" - SAMA PERSIS dgn splitEmailCell di
 // AdminMcMapping.jsx/AdminAreaMapping.jsx (duplikat sengaja, komponen ini
@@ -193,9 +216,9 @@ export default function CombinedEmailExport({ theme }) {
   // ataupun pemecahan per-Region (role2 ini levelnya sendiri setara/di atas
   // Region), jadi jauh lebih simpel: langsung baca mapping+emails table-nya.
   const loadFlatRoleData = async (role) => {
-    const [{ data: mappingRows }, { data: emailRows }] = await Promise.all([
-      supabase.from(role.mappingTable).select("*"),
-      supabase.from(role.emailsTable).select("*"),
+    const [mappingRows, emailRows] = await Promise.all([
+      fetchAllPaged(() => supabase.from(role.mappingTable).select("*")),
+      fetchAllPaged(() => supabase.from(role.emailsTable).select("*")),
     ]);
     const mappingById = new Map((mappingRows || []).map((m) => [m.id, m]));
     const emailsByCode = new Map();
@@ -220,13 +243,13 @@ export default function CombinedEmailExport({ theme }) {
     const mappingTable = isMc ? "mf_dse_admin_mc_mapping" : "mf_dse_admin_area_mapping";
     const emailsTable = isMc ? "mf_dse_admin_mc_emails" : "mf_dse_admin_area_emails";
 
-    const dseQuery = isMc
-      ? supabase.from("mf_dse_database").select("region, branch, mc, circle").eq("is_revoked", false).not("mc", "is", null)
-      : supabase.from("mf_dse_database").select("region, branch, circle").eq("is_revoked", false).not("branch", "is", null);
-    const [{ data: dseRaw }, { data: mappingRows }, { data: emailRows }] = await Promise.all([
-      dseQuery,
-      supabase.from(mappingTable).select("*"),
-      supabase.from(emailsTable).select("*"),
+    const dseQueryFn = isMc
+      ? () => supabase.from("mf_dse_database").select("region, branch, mc, circle").eq("is_revoked", false).not("mc", "is", null)
+      : () => supabase.from("mf_dse_database").select("region, branch, circle").eq("is_revoked", false).not("branch", "is", null);
+    const [dseRaw, mappingRows, emailRows] = await Promise.all([
+      fetchAllPaged(dseQueryFn),
+      fetchAllPaged(() => supabase.from(mappingTable).select("*")),
+      fetchAllPaged(() => supabase.from(emailsTable).select("*")),
     ]);
 
     // dseRefMap: Map<code_lowercase, { code, region, circle, branch? }>
@@ -488,7 +511,7 @@ export default function CombinedEmailExport({ theme }) {
   const processFlatSheet = async (role, sheetRowsRaw) => {
     const { emailsByCode: _unused, displayRows } = await loadFlatRoleData(role);
     const mappingByKey = new Map();
-    const { data: mappingRows } = await supabase.from(role.mappingTable).select("*");
+    const mappingRows = await fetchAllPaged(() => supabase.from(role.mappingTable).select("*"));
     (mappingRows || []).forEach((m) => { if (m[role.codeField]) mappingByKey.set(String(m[role.codeField]).toLowerCase(), m); });
 
     // FIX (permintaan user - "bukannya semua partner harusnya ada ya"):
@@ -500,7 +523,7 @@ export default function CombinedEmailExport({ theme }) {
     // kalau kode di file upload cocok dengan referensi ini tapi belum ada
     // row mapping-nya, buat otomatis (upsert) baru lanjut simpan emailnya,
     // supaya tidak perlu buka Admin Level Mapping manual satu-satu dulu.
-    const { data: refRows } = await supabase.from("mf_dse_database").select(role.codeField).not(role.codeField, "is", null);
+    const refRows = await fetchAllPaged(() => supabase.from("mf_dse_database").select(role.codeField).not(role.codeField, "is", null));
     const refSet = new Set((refRows || []).map((r) => String(r[role.codeField] || "").trim().toLowerCase()).filter(Boolean));
 
     const { idxCode, idxLabel, idxEmail, error } = detectFlatColumns(role, sheetRowsRaw[0]);

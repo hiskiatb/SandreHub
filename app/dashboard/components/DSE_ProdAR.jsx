@@ -4821,7 +4821,7 @@ function DseInputRow({ t, isCardView, dse, entry, onEntryChange, onIdentityChang
             tab detail "AR / Piutang" ini skrg render form "Catat Transaksi
             AR" LENGKAP langsung (inline) drpd versi ringkas (saldo+LUNAS+
             1 tombol bulat) yg dulu ngaco di tab khusus ini. */}
-        <ArPiutangInput t={t} readOnly={readOnly} inline dseCode={dse.dse_code} dseCode3id={dse.dse_code_3id} dseName={dse.ds_name} mc={dse.mc} branch={dse.branch} entryDate={entryDate} arMonth={arMonth} profile={profile} outstanding={outstanding} onApplyLedger={handleApplyLedger} onConfirmSave={() => onSave(dse.dse_code)} saving={saving} />
+        <ArPiutangInput t={t} readOnly={readOnly} inline dseCode={dse.dse_code} dseCode3id={dse.dse_code_3id} dseName={dse.ds_name} mc={dse.mc} branch={dse.branch} entryDate={entryDate} arMonth={arMonth} profile={profile} outstanding={outstanding} onApplyLedger={handleApplyLedger}           onConfirmSave={() => onSave(dse.dse_code, undefined, { identityOnly: periodMode === "bulan" })} saving={saving} />
       </div>
     );
 
@@ -5543,7 +5543,7 @@ function DseInputRow({ t, isCardView, dse, entry, onEntryChange, onIdentityChang
               Field e.catatan sendiri TETAP ada di data model & masih bisa
               diisi dari tampilan mobile (isCardView, lihat input yg sama
               di atas) - cuma inputnya yg dihapus dari tabel desktop AR. */}
-          <ArPiutangInput t={t} readOnly={readOnly} dseCode={dse.dse_code} dseCode3id={dse.dse_code_3id} dseName={dse.ds_name} mc={dse.mc} branch={dse.branch} entryDate={entryDate} arMonth={arMonth} profile={profile} outstanding={outstanding} onApplyLedger={handleApplyLedger} onConfirmSave={() => onSave(dse.dse_code)} saving={saving} />
+          <ArPiutangInput t={t} readOnly={readOnly} dseCode={dse.dse_code} dseCode3id={dse.dse_code_3id} dseName={dse.ds_name} mc={dse.mc} branch={dse.branch} entryDate={entryDate} arMonth={arMonth} profile={profile} outstanding={outstanding} onApplyLedger={handleApplyLedger}           onConfirmSave={() => onSave(dse.dse_code, undefined, { identityOnly: periodMode === "bulan" })} saving={saving} />
         </>
       )}
     </tr>
