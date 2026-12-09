@@ -803,16 +803,17 @@ export default function AdminMcMapping({ theme, asOfDate, asOfLabel, roleValue, 
       }
       const knownMcByKey = new Map();
       displayRows.forEach((r) => { if (r.mc) knownMcByKey.set(r.mc.toLowerCase(), r.mc); });
-      let addedCount = 0, skippedCount = 0, mcNotFoundCount = 0, mcTouched = 0;
+      let addedCount = 0, skippedCount = 0, mcNotFoundCount = 0, mcTouched = 0, removedCount = 0;
       const touchedEmails = [];
       const notFoundSample = [];
-      // BUG FIX (audit user - email di slot ke-2/3/4 "ngilang" dari upload):
-      // kolom MC/District hasil Download di sini di-merge vertikal 4 baris
-      // per MC (lihat handleDownloadEmails) - baris ke-2/3/4 beneran KOSONG
-      // di data mentah SheetJS walau kelihatan "nyambung" secara visual.
-      // Forward-fill dari baris terakhir yang terisi, supaya baris2 itu
-      // tetap dikenali milik MC yang sama, bukan hilang diam2 lewat
-      // `if (!mcRaw) continue` di bawah.
+      // UPDATE (permintaan user - "saya ingin jadinya yang dipercaya adalah
+      // file yang terbaru, karena beberapa ada yang ingin memindahkan dari
+      // sebelumnya"): upload email sekarang REPLACE PENUH per MC yang ADA
+      // di file (bukan cuma nambah) - 1 MC bisa punya >1 baris (merged
+      // cell export), jadi dikumpulkan dulu SEMUA baris per MC (pass 1)
+      // baru di-upsert + email lama yg TIDAK ikut di file dihapus (pass 2).
+      // MC yang TIDAK disebut sama sekali di file tetap aman/tidak disentuh.
+      const byMc = new Map(); // mcKey -> { mc, pieces: [{email,label}] }
       let lastMc = "";
       for (let i = 1; i < rowsRaw.length; i++) {
         const line = rowsRaw[i];
@@ -832,16 +833,34 @@ export default function AdminMcMapping({ theme, asOfDate, asOfLabel, roleValue, 
         if (!emailCell) continue;
         const pieces = splitEmailCell(emailCell);
         if (!pieces.length) { skippedCount++; continue; }
-        const mapping = await ensureMappingRow(mc);
-        mcTouched++;
+        if (!byMc.has(mcKey)) byMc.set(mcKey, { mc, pieces: [] });
+        const entry = byMc.get(mcKey);
         for (const piece of pieces) {
           const label = pieces.length > 1 && piece.label ? piece.label.toUpperCase() : (labelRaw || piece.label || null);
+          entry.pieces.push({ email: piece.email, label });
+        }
+      }
+      for (const { mc, pieces } of byMc.values()) {
+        const mapping = await ensureMappingRow(mc);
+        mcTouched++;
+        const finalEmails = new Set();
+        for (const piece of pieces) {
+          finalEmails.add(piece.email);
           const { error } = await supabase.from("mf_dse_admin_mc_emails")
-            .upsert({ mapping_id: mapping.id, email: piece.email, label, active: true }, { onConflict: "mapping_id,email" })
+            .upsert({ mapping_id: mapping.id, email: piece.email, label: piece.label, active: true }, { onConflict: "mapping_id,email" })
             .select();
           if (error && String(error.code) !== "23505") { skippedCount++; continue; }
           addedCount++;
           touchedEmails.push(piece.email);
+        }
+        const { data: existing, error: eExisting } = await supabase.from("mf_dse_admin_mc_emails")
+          .select("id, email").eq("mapping_id", mapping.id);
+        if (!eExisting && existing) {
+          const toRemove = existing.filter((row) => !finalEmails.has(String(row.email || "").toLowerCase())).map((row) => row.id);
+          if (toRemove.length) {
+            const { error: eDel } = await supabase.from("mf_dse_admin_mc_emails").delete().in("id", toRemove);
+            if (!eDel) removedCount += toRemove.length;
+          }
         }
       }
       await fetchRows();
@@ -849,6 +868,7 @@ export default function AdminMcMapping({ theme, asOfDate, asOfLabel, roleValue, 
         ensureRoleAccessBulk(touchedEmails, "admin_mc").catch((e) => console.error("[AdminMcMapping] ensureRoleAccessBulk gagal:", e));
       }
       const parts = [`${addedCount} email diproses pada ${mcTouched} MC`];
+      if (removedCount) parts.push(`${removedCount} email lama dihapus (tidak ada lagi di file)`);
       if (skippedCount) parts.push(`${skippedCount} baris dilewati`);
       if (mcNotFoundCount) parts.push(`${mcNotFoundCount} baris gagal (MC "${notFoundSample.join(", ")}"${mcNotFoundCount > notFoundSample.length ? ", ..." : ""} tidak ditemukan)`);
       showToast(`Upload selesai — ${parts.join(", ")}.`, mcNotFoundCount ? "warn" : "ok");

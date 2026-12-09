@@ -553,9 +553,17 @@ export default function AdminLevelMapping({
       }
       const knownByKey = new Map();
       displayRows.forEach((r) => { if (r[col]) knownByKey.set(r[col].toLowerCase(), r[col]); });
-      let addedCount = 0, skippedCount = 0, notFoundCount = 0, touched = 0, capSkipped = 0;
+      let addedCount = 0, skippedCount = 0, notFoundCount = 0, touched = 0, capSkipped = 0, removedCount = 0;
       const touchedEmails = [];
       const notFoundSample = [];
+      // UPDATE (permintaan user - "saya ingin jadinya yang dipercaya adalah
+      // file yang terbaru"): upload email sekarang REPLACE PENUH per
+      // Partner/Region yang ADA di file (bukan cuma nambah) - dikumpulkan
+      // dulu semua baris per key (pass 1, forward-fill krn merged cell
+      // export), baru di-upsert (dibatasi maxSlots spt sebelumnya) + email
+      // lama yg TIDAK ikut di file dihapus (pass 2). Key yang TIDAK disebut
+      // sama sekali di file tetap aman/tidak disentuh.
+      const byKey = new Map(); // key -> { val, pieces: [{email,label}] }
       let lastVal = "";
       for (let i = 1; i < rowsRaw.length; i++) {
         const line = rowsRaw[i];
@@ -575,19 +583,37 @@ export default function AdminLevelMapping({
         if (!emailCell) continue;
         const pieces = splitEmailCell(emailCell);
         if (!pieces.length) { skippedCount++; continue; }
+        if (!byKey.has(key)) byKey.set(key, { val, pieces: [] });
+        const entry = byKey.get(key);
+        for (const piece of pieces) {
+          const pieceLabel = pieces.length > 1 && piece.label ? piece.label.toUpperCase() : (labelRaw || piece.label || null);
+          entry.pieces.push({ email: piece.email, label: pieceLabel });
+        }
+      }
+      for (const [key, { val, pieces }] of byKey.entries()) {
         const mapping = await ensureMappingRow(val);
         touched++;
-        let currentCount = (emailsByKey.get(key) || []).filter((e) => e.active !== false).length;
+        const finalEmails = new Set();
+        let currentCount = 0;
         for (const piece of pieces) {
           if (currentCount >= maxSlots) { capSkipped++; continue; }
-          const pieceLabel = pieces.length > 1 && piece.label ? piece.label.toUpperCase() : (labelRaw || piece.label || null);
+          finalEmails.add(piece.email);
           const { error } = await supabase.from(emailsTable)
-            .upsert({ mapping_id: mapping.id, email: piece.email, label: pieceLabel, active: true }, { onConflict: "mapping_id,email" })
+            .upsert({ mapping_id: mapping.id, email: piece.email, label: piece.label, active: true }, { onConflict: "mapping_id,email" })
             .select();
           if (error && String(error.code) !== "23505") { skippedCount++; continue; }
           addedCount++;
           currentCount++;
           touchedEmails.push(piece.email);
+        }
+        const { data: existing, error: eExisting } = await supabase.from(emailsTable)
+          .select("id, email").eq("mapping_id", mapping.id);
+        if (!eExisting && existing) {
+          const toRemove = existing.filter((row) => !finalEmails.has(String(row.email || "").toLowerCase())).map((row) => row.id);
+          if (toRemove.length) {
+            const { error: eDel } = await supabase.from(emailsTable).delete().in("id", toRemove);
+            if (!eDel) removedCount += toRemove.length;
+          }
         }
       }
       await fetchRows();
@@ -595,6 +621,7 @@ export default function AdminLevelMapping({
         ensureRoleAccessBulk(touchedEmails, roleKey).catch((e) => console.error("[AdminLevelMapping] ensureRoleAccessBulk gagal:", e));
       }
       const parts = [`${addedCount} email diproses pada ${touched} ${label}`];
+      if (removedCount) parts.push(`${removedCount} email lama dihapus (tidak ada lagi di file)`);
       if (skippedCount) parts.push(`${skippedCount} baris dilewati`);
       if (capSkipped) parts.push(`${capSkipped} dilewati (sudah mencapai maksimal ${maxSlots})`);
       if (notFoundCount) parts.push(`${notFoundCount} baris gagal ("${notFoundSample.join(", ")}"${notFoundCount > notFoundSample.length ? ", ..." : ""} tidak ditemukan)`);

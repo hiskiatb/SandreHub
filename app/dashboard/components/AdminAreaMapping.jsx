@@ -588,15 +588,16 @@ export default function AdminAreaMapping({ theme, asOfDate, asOfLabel, roleValue
       }
       const knownBranchByKey = new Map();
       displayRows.forEach((r) => { if (r.branch) knownBranchByKey.set(r.branch.toLowerCase(), r.branch); });
-      let addedCount = 0, skippedCount = 0, branchNotFoundCount = 0, branchTouched = 0;
+      let addedCount = 0, skippedCount = 0, branchNotFoundCount = 0, branchTouched = 0, removedCount = 0;
       const touchedEmails = [];
       const notFoundSample = [];
-      // BUG FIX (audit user - email di slot ke-2/3/4 "ngilang" dari upload):
-      // kolom Branch hasil Download di sini di-merge vertikal 4 baris per
-      // Branch - baris ke-2/3/4 beneran KOSONG di data mentah SheetJS walau
-      // kelihatan "nyambung" secara visual. Forward-fill dari baris
-      // terakhir yang terisi, supaya baris2 itu tetap dikenali milik Branch
-      // yang sama, bukan hilang diam2 lewat `if (!branchRaw) continue`.
+      // UPDATE (permintaan user - "saya ingin jadinya yang dipercaya adalah
+      // file yang terbaru"): upload email sekarang REPLACE PENUH per Branch
+      // yang ADA di file (bukan cuma nambah) - dikumpulkan dulu semua baris
+      // per Branch (pass 1, forward-fill krn merged cell export), baru
+      // di-upsert + email lama yg TIDAK ikut di file dihapus (pass 2).
+      // Branch yang TIDAK disebut sama sekali di file tetap aman/tidak disentuh.
+      const byBranch = new Map(); // branchKey -> { branch, pieces: [{email,label}] }
       let lastBranch = "";
       for (let i = 1; i < rowsRaw.length; i++) {
         const line = rowsRaw[i];
@@ -616,16 +617,34 @@ export default function AdminAreaMapping({ theme, asOfDate, asOfLabel, roleValue
         if (!emailCell) continue;
         const pieces = splitEmailCell(emailCell);
         if (!pieces.length) { skippedCount++; continue; }
-        const mapping = await ensureMappingRow(branch);
-        branchTouched++;
+        if (!byBranch.has(branchKey)) byBranch.set(branchKey, { branch, pieces: [] });
+        const entry = byBranch.get(branchKey);
         for (const piece of pieces) {
           const label = pieces.length > 1 && piece.label ? piece.label.toUpperCase() : (labelRaw || piece.label || null);
+          entry.pieces.push({ email: piece.email, label });
+        }
+      }
+      for (const { branch, pieces } of byBranch.values()) {
+        const mapping = await ensureMappingRow(branch);
+        branchTouched++;
+        const finalEmails = new Set();
+        for (const piece of pieces) {
+          finalEmails.add(piece.email);
           const { error } = await supabase.from("mf_dse_admin_area_emails")
-            .upsert({ mapping_id: mapping.id, email: piece.email, label, active: true }, { onConflict: "mapping_id,email" })
+            .upsert({ mapping_id: mapping.id, email: piece.email, label: piece.label, active: true }, { onConflict: "mapping_id,email" })
             .select();
           if (error && String(error.code) !== "23505") { skippedCount++; continue; }
           addedCount++;
           touchedEmails.push(piece.email);
+        }
+        const { data: existing, error: eExisting } = await supabase.from("mf_dse_admin_area_emails")
+          .select("id, email").eq("mapping_id", mapping.id);
+        if (!eExisting && existing) {
+          const toRemove = existing.filter((row) => !finalEmails.has(String(row.email || "").toLowerCase())).map((row) => row.id);
+          if (toRemove.length) {
+            const { error: eDel } = await supabase.from("mf_dse_admin_area_emails").delete().in("id", toRemove);
+            if (!eDel) removedCount += toRemove.length;
+          }
         }
       }
       await fetchRows();
@@ -637,6 +656,7 @@ export default function AdminAreaMapping({ theme, asOfDate, asOfLabel, roleValue
         ensureRoleAccessBulk(touchedEmails, "admin_area").catch((e) => console.error("[AdminAreaMapping] ensureRoleAccessBulk gagal:", e));
       }
       const parts = [`${addedCount} email diproses pada ${branchTouched} Area`];
+      if (removedCount) parts.push(`${removedCount} email lama dihapus (tidak ada lagi di file)`);
       if (skippedCount) parts.push(`${skippedCount} baris dilewati`);
       if (branchNotFoundCount) parts.push(`${branchNotFoundCount} baris gagal (Area "${notFoundSample.join(", ")}"${branchNotFoundCount > notFoundSample.length ? ", ..." : ""} tidak ditemukan)`);
       showToast(`Upload selesai — ${parts.join(", ")}.`, branchNotFoundCount ? "warn" : "ok");
