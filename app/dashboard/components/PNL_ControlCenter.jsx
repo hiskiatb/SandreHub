@@ -4,12 +4,12 @@ import ExcelFilter from "./ExcelFilter";
 import { useMemo, useState, useEffect, useRef, useCallback } from "react";
 import { createPortal } from "react-dom";
 import supabase from "../../../lib/supabase";
-import { summarizePendapatan } from "./PNL_FormPendapatanV2";
-import { summarizePengeluaran } from "./PNL_FormPengeluaranV2";
+import { summarizePendapatan, MARGIN_ROWS } from "./PNL_FormPendapatanV2";
+import { summarizePengeluaran, PENGELUARAN_CATALOG } from "./PNL_FormPengeluaranV2";
 import {
   Search, CheckCircle2, Circle,
   ChevronDown, X, AlertCircle, RotateCcw,
-  CalendarRange, EyeOff, XCircle,
+  CalendarRange, EyeOff, XCircle, Image, Loader2,
 } from "lucide-react";
 
 // ─── Constants ────────────────────────────────────────────────────────────────
@@ -76,6 +76,144 @@ const tk = (d) => ({
 const DISABLED_COLOR  = "#DC2626";
 const DISABLED_BG     = (d) => d ? "rgba(220,38,38,0.10)" : "rgba(220,38,38,0.07)";
 const DISABLED_BD     = (d) => d ? "rgba(220,38,38,0.28)" : "rgba(220,38,38,0.20)";
+
+// BARU (permintaan user - "tracking proses pengisian pendapatan
+// pengeluaran bar progress dari total kolom yang ada"): daftar pasangan
+// kolom [qty, nilai] PERSIS sesuai field yg ada di Form Pendapatan &
+// Form Pengeluaran (pnl_reports V1) - dipakai utk hitung berapa dari
+// total "kolom"/line-item form yg SUDAH diisi (qty atau nilainya > 0)
+// per branch per bulan, ditampilkan sbg progress bar di Control Center.
+// Field yg murni hasil kalkulasi (grand_total_*, partner_income,
+// partner_expense, subtotal_sdm_*) & field opsional non-input (label_*,
+// attachments_*) SENGAJA tidak dihitung - itu bukan "kolom yg diisi
+// user", tapi turunan/pelengkap.
+const REVENUE_COLS = [
+  "qty_sp_3gb_im3","retail_sp_3gb_im3","qty_sp_0_im3","retail_sp_0_im3",
+  "qty_sp_kpk_3id","retail_sp_kpk_3id","qty_sp_3gb_3id","retail_sp_3gb_3id",
+  "qty_sp_3gb_im3_2","retail_sp_3gb_im3_2","qty_sp_0_im3_2","retail_sp_0_im3_2",
+  "qty_sp_kpk_3id_2","retail_sp_kpk_3id_2","qty_sp_3gb_3id_2","retail_sp_3gb_3id_2",
+  "qty_vc_0_im3","retail_vc_0_im3","qty_vc_2_5gb","retail_vc_2_5gb",
+  "qty_vc_3gb_30","retail_vc_3gb_30","qty_vc_3_5gb_5d","retail_vc_3_5gb_5d",
+  "qty_vc_5gb_5d","retail_vc_5gb_5d","qty_vc_7gb_7d","retail_vc_7gb_7d",
+  "qty_vc_fi_4gb","retail_vc_fi_4gb","qty_vc_fi_1_5gb_1d","retail_vc_fi_1_5gb_1d",
+  "qty_vc_fi_3gb_1d","retail_vc_fi_3gb_1d","qty_vc_fi_5gb_2d","retail_vc_fi_5gb_2d",
+  "qty_vc_fi_3gb_3d","retail_vc_fi_3gb_3d","qty_vc_fi_5gb_3d","retail_vc_fi_5gb_3d",
+  "qty_vc_fi_15gb_7d","retail_vc_fi_15gb_7d","qty_vc_0_3id","retail_vc_0_3id",
+  "qty_vc_0_im3_2","retail_vc_0_im3_2","qty_vc_2_5gb_2","retail_vc_2_5gb_2",
+  "qty_vc_3gb_30_2","retail_vc_3gb_30_2","qty_vc_3_5gb_5d_2","retail_vc_3_5gb_5d_2",
+  "qty_vc_5gb_5d_2","retail_vc_5gb_5d_2","qty_vc_7gb_7d_2","retail_vc_7gb_7d_2",
+  "qty_vc_fi_4gb_2","retail_vc_fi_4gb_2","qty_vc_fi_1_5gb_1d_2","retail_vc_fi_1_5gb_1d_2",
+  "qty_vc_fi_3gb_1d_2","retail_vc_fi_3gb_1d_2","qty_vc_fi_5gb_2d_2","retail_vc_fi_5gb_2d_2",
+  "qty_vc_fi_3gb_3d_2","retail_vc_fi_3gb_3d_2","qty_vc_fi_5gb_3d_2","retail_vc_fi_5gb_3d_2",
+  "qty_vc_fi_15gb_7d_2","retail_vc_fi_15gb_7d_2","qty_vc_0_3id_2","retail_vc_0_3id_2",
+  "mobo_modal","mobo_jual","realtime_margin","back_margin","sla_fee","special_program",
+  "rewards_champions","rewards_lainnya",
+];
+// Setiap baris [qtyCol, nilaiCol] dihitung sbg SATU "kolom"/line-item
+// (diisi kalau salah satu qty ATAU nilainya > 0) - pasangan singles
+// (margin/sla/dst, tanpa qty) juga diperlakukan 1 line-item.
+const REVENUE_PAIRS = pairUp(REVENUE_COLS, [
+  "mobo_modal","mobo_jual","realtime_margin","back_margin","sla_fee","special_program","rewards_champions","rewards_lainnya",
+]);
+const EXPENSE_COLS = [
+  "qty_opex_gedung","price_opex_gedung","qty_opex_kendaraan","price_opex_kendaraan",
+  "qty_opex_listrik","price_opex_listrik","qty_opex_air","price_opex_air",
+  "qty_opex_it","price_opex_it","qty_opex_logistik","price_opex_logistik",
+  "qty_opex_asuransi","price_opex_asuransi","qty_opex_lain","price_opex_lain",
+  "qty_sdm_bm","price_sdm_bm","qty_sdm_admin","price_sdm_admin",
+  "qty_sdm_finance","price_sdm_finance","qty_sdm_md","price_sdm_md",
+  "qty_sdm_ss","price_sdm_ss","qty_sdm_ops","price_sdm_ops",
+  "qty_sdm_dinas","price_sdm_dinas","qty_sdm_tm","price_sdm_tm",
+  "qty_sdm_om","price_sdm_om","qty_sdm_gm","price_sdm_gm",
+  "qty_sdm_hrd","price_sdm_hrd","qty_sdm_mis","price_sdm_mis",
+  "qty_sdm_som","price_sdm_som","qty_sdm_finance_spv","price_sdm_finance_spv",
+  "qty_sdm_finance_staff","price_sdm_finance_staff","qty_sdm_ob","price_sdm_ob",
+  "qty_sdm_tss","price_sdm_tss","qty_sdm_benefit_sales","price_sdm_benefit_sales",
+  "qty_sdm_benefit_nonsales","price_sdm_benefit_nonsales",
+  "qty_mkt_ws","price_mkt_ws","qty_mkt_retail","price_mkt_retail",
+  "qty_mkt_event","price_mkt_event","qty_mkt_starter","price_mkt_starter",
+  "qty_mkt_lain_1","price_mkt_lain_1","qty_mkt_lain_2","price_mkt_lain_2",
+  "qty_mkt_lain_3","price_mkt_lain_3","qty_mkt_lain_4","price_mkt_lain_4",
+  "qty_mkt_lain_5","price_mkt_lain_5","qty_mkt_lain_6","price_mkt_lain_6",
+  "qty_mkt_lain_7","price_mkt_lain_7","qty_mkt_lain_8","price_mkt_lain_8",
+  "qty_mkt_lain_9","price_mkt_lain_9","qty_mkt_lain_10","price_mkt_lain_10",
+  "qty_com_admin","price_com_admin","qty_com_bunga","price_com_bunga",
+];
+const EXPENSE_PAIRS = pairUp(EXPENSE_COLS, []);
+
+// helper: susun REVENUE_COLS/EXPENSE_COLS (flat qty,nilai,qty,nilai,...)
+// jadi array pasangan [qtyCol,nilaiCol] - field singles (tanpa qty) yg
+// namanya ada di `singles` dianggap 1 line-item tersendiri (bukan
+// dipasangkan asal 2-2).
+function pairUp(cols, singles) {
+  const pairs = [];
+  let i = 0;
+  while (i < cols.length) {
+    if (singles.includes(cols[i])) { pairs.push([cols[i], null]); i += 1; continue; }
+    pairs.push([cols[i], cols[i + 1]]);
+    i += 2;
+  }
+  return pairs;
+}
+
+// Hitung berapa line-item Pendapatan/Pengeluaran yg SUDAH diisi (qty
+// atau nilainya > 0) dari TOTAL line-item yg ada di form tsb, termasuk
+// baris custom (sp_custom/vc_custom di revenue_data, & custom sejenis di
+// expense_data kalau ada) - setiap baris custom yg sudah ditambahkan
+// user otomatis dihitung "sudah diisi" di pembilang MAUPUN penyebut.
+function countFilled(item, pairs, customKeys) {
+  let filled = 0, total = pairs.length;
+  for (const [qCol, vCol] of pairs) {
+    const qv = Number(item?.[qCol]) || 0;
+    const vv = vCol ? (Number(item?.[vCol]) || 0) : 0;
+    if (qv !== 0 || vv !== 0) filled += 1;
+  }
+  for (const key of customKeys) {
+    const arr = item?.revenue_data?.[key] || item?.expense_data?.[key];
+    if (Array.isArray(arr) && arr.length) { filled += arr.length; total += arr.length; }
+  }
+  return { filled, total };
+}
+// V2 (pnl_reports_v2) punya skema BEDA TOTAL dari V1 (bukan kolom
+// qty_sp_* dkk) - Pendapatan cuma 6 MARGIN_ROWS x 2 brand (IM3/3ID) +
+// "luar template" (13 kolom partner; 9 baris DATA_PROVIDED_ROWS lain di
+// row yg sama SENGAJA tidak dihitung krn itu diisi Tim SPM, bukan
+// partner - sama persis alasan "spmSum" di getStatusInfo V1), dan
+// Pengeluaran-nya 1 JSONB `pengeluaran_data` keyed per PENGELUARAN_CATALOG
+// (23 item).
+function countFilledV2Pendapatan(item) {
+  let filled = 0;
+  const total = MARGIN_ROWS.length * 2 + 1;
+  MARGIN_ROWS.forEach((r) => {
+    if ((Number(item?.[`margin_${r.id}`]) || 0) !== 0) filled += 1;
+    if ((Number(item?.[`margin_${r.id}_3id`]) || 0) !== 0) filled += 1;
+  });
+  if ((Number(item?.luar_template_amount) || 0) !== 0) filled += 1;
+  return { filled, total };
+}
+function countFilledV2Pengeluaran(item) {
+  let filled = 0;
+  const total = PENGELUARAN_CATALOG.length;
+  PENGELUARAN_CATALOG.forEach((it) => {
+    if ((Number(item?.pengeluaran_data?.[it.id]?.total) || 0) !== 0) filled += 1;
+  });
+  return { filled, total };
+}
+function getFillInfo(item, isV2) {
+  if (!item) {
+    const pendTotal = isV2 ? MARGIN_ROWS.length * 2 + 1 : REVENUE_PAIRS.length;
+    const pengTotal = isV2 ? PENGELUARAN_CATALOG.length : EXPENSE_PAIRS.length;
+    return { pendPct: 0, pendFilled: 0, pendTotal, pengPct: 0, pengFilled: 0, pengTotal };
+  }
+  const pend = isV2 ? countFilledV2Pendapatan(item) : countFilled(item, REVENUE_PAIRS, ["sp_custom", "vc_custom"]);
+  const peng = isV2 ? countFilledV2Pengeluaran(item) : countFilled(item, EXPENSE_PAIRS, []);
+  return {
+    pendPct: pend.total ? Math.round((pend.filled / pend.total) * 100) : 0,
+    pendFilled: pend.filled, pendTotal: pend.total,
+    pengPct: peng.total ? Math.round((peng.filled / peng.total) * 100) : 0,
+    pengFilled: peng.filled, pengTotal: peng.total,
+  };
+}
 
 const makeLocalKey = (row, month, year) =>
   `${row.partner_name}|${row.branch_name}|${row.mpc_mp3}|${month}|${year}`;
@@ -286,7 +424,12 @@ function MonthPicker({ selected, onChange, t, d, variant = "v1" }) {
 }
 
 function StatusCell({ statusInfo, t, d, dbDisabled, saving, onClick, onToggleDisabled, userRole, v2 }) {
-  const { status, notes, updatedAt } = statusInfo || { status: "EMPTY", notes: null, updatedAt: null };
+  const { status, notes, updatedAt, fillInfo } = statusInfo || { status: "EMPTY", notes: null, updatedAt: null, fillInfo: null };
+  // BARU - progress bar "kolom terisi": tidak ditampilkan kalau sel
+  // Dinonaktifkan (dbDisabled, bar ga relevan) atau belum ada data sama
+  // sekali (fillInfo null, mis. V2 blm sempat dihitung).
+  const showFillBar = !dbDisabled && fillInfo && (fillInfo.pendTotal > 0 || fillInfo.pengTotal > 0);
+  const fillBarColor = (pct) => (pct >= 100 ? "#32BCAD" : pct > 0 ? "#2DA8C9" : (d ? "rgba(255,255,255,0.10)" : "rgba(0,0,0,0.08)"));
   const [tip, setTip] = useState(null);
   const btnRef        = useRef(null);
   // V2 (pnl_reports_v2): fitur nonaktifkan bulan TIDAK dipakai - tabel
@@ -350,7 +493,7 @@ function StatusCell({ statusInfo, t, d, dbDisabled, saving, onClick, onToggleDis
   const TOOLTIP_W = 240;
   const tooltipEl = tip && typeof document !== "undefined" && createPortal(
     (() => {
-      const approxH = dbDisabled ? 88 : (hasNotes ? 150 : 94);
+      const approxH = dbDisabled ? 88 : (hasNotes ? 150 : 94) + (showFillBar ? 64 : 0);
       const above   = tip.y > approxH + 12;
       const top     = above ? tip.y - approxH - 10 : tip.y + 40 + 6;
       let left      = tip.x - TOOLTIP_W/2;
@@ -398,6 +541,24 @@ function StatusCell({ statusInfo, t, d, dbDisabled, saving, onClick, onToggleDis
                 )}
                 {updatedAt && <span style={{ fontSize:10,color:t.lo,marginLeft:"auto" }}>{fmt(updatedAt)}</span>}
               </div>
+              {showFillBar && (
+                <div style={{ display:"flex", flexDirection:"column", gap:5, marginBottom:8 }}>
+                  {[
+                    { label:"Pendapatan", pct:fillInfo.pendPct, filled:fillInfo.pendFilled, total:fillInfo.pendTotal },
+                    { label:"Pengeluaran", pct:fillInfo.pengPct, filled:fillInfo.pengFilled, total:fillInfo.pengTotal },
+                  ].map(r => (
+                    <div key={r.label}>
+                      <div style={{ display:"flex", justifyContent:"space-between", fontSize:10, color:t.mid, marginBottom:2 }}>
+                        <span>{r.label}</span>
+                        <span style={{ fontWeight:700, color:t.hi }}>{r.pct}% <span style={{ fontWeight:400, color:t.lo }}>({r.filled}/{r.total} kolom)</span></span>
+                      </div>
+                      <div style={{ height:4, borderRadius:2, background:d?"rgba(255,255,255,0.08)":"rgba(0,0,0,0.06)", overflow:"hidden" }}>
+                        <div style={{ height:"100%", width:`${Math.min(100,r.pct)}%`, borderRadius:2, background: fillBarColor(r.pct), transition:"width 0.2s" }}/>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
               {hasNotes && (
                 <div style={{ fontSize:11.5,color:d?"#D0D2D8":"#374151",lineHeight:1.5,borderTop:`1px solid ${t.line}`,paddingTop:7 }}>
                   <span style={{ fontSize:10,fontWeight:600,letterSpacing:"0.06em",textTransform:"uppercase",color:t.mid,display:"block",marginBottom:4 }}>Keterangan</span>
@@ -424,40 +585,55 @@ function StatusCell({ statusInfo, t, d, dbDisabled, saving, onClick, onToggleDis
 
   return (
     <>
-      <button
-        ref={btnRef}
-        onClick={e => { if (!dbDisabled && !saving) { e.stopPropagation(); onClick(e); } }}
-        onContextMenu={e => {
-          e.preventDefault();
-          e.stopPropagation();
-          hideTip();
-          if (canDisable && !saving) {
-            onToggleDisabled();
-          }
-        }}
-        onMouseEnter={showTip}
-        onMouseLeave={hideTip}
-        onFocus={showTip}
-        onBlur={hideTip}
-        style={{
-          width:34,height:34,borderRadius:8,flexShrink:0,
-          display:"flex",alignItems:"center",justifyContent:"center",
-          backgroundColor: c.bg,
-          backgroundImage: dbDisabled
-            ? "repeating-linear-gradient(135deg,rgba(220,38,38,0.06) 0px,rgba(220,38,38,0.06) 1.5px,transparent 1.5px,transparent 8px)"
-            : "none",
-          border:`1px solid ${c.borderColor}`,
-          cursor:dbDisabled?"not-allowed":saving?"wait":"pointer",
-          transition:"opacity 0.12s",
-          opacity: dbDisabled ? 0.70 : 1,
-          position:"relative",
-        }}
-      >
-        {c.icon}
-        {!v2 && !dbDisabled && hasNotes && status !== "EMPTY" && (
-          <div style={{ position:"absolute",top:3,right:3,width:6,height:6,borderRadius:"50%",background:status==="FINALIZED"?"#32BCAD":"#FFCB05",border:`1.5px solid ${d?"#1A1A1D":"#FFFFFF"}`,boxShadow:`0 0 4px ${status==="FINALIZED"?"rgba(50,188,173,0.7)":"rgba(255,203,5,0.7)"}` }}/>
+      <div style={{ display:"flex", flexDirection:"column", alignItems:"center", gap:3 }}>
+        <button
+          ref={btnRef}
+          onClick={e => { if (!dbDisabled && !saving) { e.stopPropagation(); onClick(e); } }}
+          onContextMenu={e => {
+            e.preventDefault();
+            e.stopPropagation();
+            hideTip();
+            if (canDisable && !saving) {
+              onToggleDisabled();
+            }
+          }}
+          onMouseEnter={showTip}
+          onMouseLeave={hideTip}
+          onFocus={showTip}
+          onBlur={hideTip}
+          style={{
+            width:34,height:34,borderRadius:8,flexShrink:0,
+            display:"flex",alignItems:"center",justifyContent:"center",
+            backgroundColor: c.bg,
+            backgroundImage: dbDisabled
+              ? "repeating-linear-gradient(135deg,rgba(220,38,38,0.06) 0px,rgba(220,38,38,0.06) 1.5px,transparent 1.5px,transparent 8px)"
+              : "none",
+            border:`1px solid ${c.borderColor}`,
+            cursor:dbDisabled?"not-allowed":saving?"wait":"pointer",
+            transition:"opacity 0.12s",
+            opacity: dbDisabled ? 0.70 : 1,
+            position:"relative",
+          }}
+        >
+          {c.icon}
+          {!v2 && !dbDisabled && hasNotes && status !== "EMPTY" && (
+            <div style={{ position:"absolute",top:3,right:3,width:6,height:6,borderRadius:"50%",background:status==="FINALIZED"?"#32BCAD":"#FFCB05",border:`1.5px solid ${d?"#1A1A1D":"#FFFFFF"}`,boxShadow:`0 0 4px ${status==="FINALIZED"?"rgba(50,188,173,0.7)":"rgba(255,203,5,0.7)"}` }}/>
+          )}
+        </button>
+        {/* BARU - 2 bar tipis (Pendapatan di atas, Pengeluaran di bawah)
+            selebar ikon status, teal makin penuh makin solid - ringkasan
+            visual "proses pengisian" langsung di grid tanpa perlu hover. */}
+        {showFillBar && (
+          <div style={{ width:30, display:"flex", flexDirection:"column", gap:2 }} title={`Pendapatan ${fillInfo.pendPct}% · Pengeluaran ${fillInfo.pengPct}%`}>
+            <div style={{ height:3, borderRadius:1.5, background:d?"rgba(255,255,255,0.08)":"rgba(0,0,0,0.06)", overflow:"hidden" }}>
+              <div style={{ height:"100%", width:`${Math.min(100,fillInfo.pendPct)}%`, borderRadius:1.5, background:fillBarColor(fillInfo.pendPct), transition:"width 0.2s" }}/>
+            </div>
+            <div style={{ height:3, borderRadius:1.5, background:d?"rgba(255,255,255,0.08)":"rgba(0,0,0,0.06)", overflow:"hidden" }}>
+              <div style={{ height:"100%", width:`${Math.min(100,fillInfo.pengPct)}%`, borderRadius:1.5, background:fillBarColor(fillInfo.pengPct), transition:"width 0.2s" }}/>
+            </div>
+          </div>
         )}
-      </button>
+      </div>
       {tooltipEl}
       <style>{`@keyframes cc-spin{from{transform:rotate(0)}to{transform:rotate(360deg)}}`}</style>
     </>
@@ -586,6 +762,20 @@ export default function PNLControlCenter({
     setSelectedKeys(allKeys);
   }, [allKeys.join(",")]);
 
+  // BARU (permintaan user - "bisa pilih bulan mana yang ingin di
+  // track"): bulan yg di-export sebagai gambar TIDAK HARUS sama dgn
+  // bulan yg lagi ditampilkan di tabel (selectedKeys/visibleCols) -
+  // dikasih MonthPicker SENDIRI (exportSelectedKeys) khusus utk Export
+  // Gambar, defaultnya ngikutin selectedKeys tabel tapi bisa diubah
+  // independen tanpa mengubah tampilan tabel.
+  const [exportSelectedKeys, setExportSelectedKeys] = useState(() => allKeys);
+  useEffect(() => {
+    setExportSelectedKeys(allKeys);
+  }, [allKeys.join(",")]);
+  const exportVisibleCols = useMemo(() => {
+    return availableMonths.filter(a => exportSelectedKeys.includes(`${a.month}|${a.year}`));
+  }, [availableMonths, exportSelectedKeys]);
+
   const visibleCols = useMemo(() => {
     return availableMonths.filter(a => selectedKeys.includes(`${a.month}|${a.year}`));
   }, [availableMonths, selectedKeys]);
@@ -598,6 +788,14 @@ export default function PNLControlCenter({
   const [statusMap, setStatusMap] = useState({});
   const [loading,   setLoading]   = useState(true);
 
+  // BARU (permintaan user - "sediakan export gambar untuk saya share
+  // progress pengisian ini"): capture node TERSEMBUNYI (lihat JSX di
+  // bawah, exportCaptureRef) - dirender off-screen, bukan screenshot UI
+  // tabel langsung (yg ada sticky header/scroll horizontal jadi ga rapi
+  // kalau di-html2canvas) - isinya ringkasan sendiri yg dirancang utk
+  // dibagikan (kartu ringkasan + progress bar + daftar branch).
+  const exportCaptureRef = useRef(null);
+  const [exportBusy, setExportBusy] = useState(false);
   const [search,     setSearch]     = useState("");
   const [sortCol,    setSortCol]    = useState("partner");
   const [sortDir,    setSortDir]    = useState("asc");
@@ -614,7 +812,7 @@ export default function PNLControlCenter({
         ? await supabase.from("pnl_reports_v2").select("*").eq("year", Number(activeYear))
         : await supabase
         .from("pnl_reports")
-        .select("partner_name,branch,mpc_mp3,month,year,is_finalized,validation_notes,finalized_at,updated_at,grand_total_revenue,realtime_margin,back_margin,sla_fee,special_program,rewards_champions")
+        .select(`partner_name,branch,mpc_mp3,month,year,is_finalized,validation_notes,finalized_at,updated_at,grand_total_revenue,realtime_margin,back_margin,sla_fee,special_program,rewards_champions,revenue_data,expense_data,${REVENUE_COLS.join(",")},${EXPENSE_COLS.join(",")}`)
         .eq("year", Number(activeYear));
       // V2: bulan disimpan sbg angka (11) -> samakan ke nama bulan ("November")
       // spt V1, dan hitung apakah tiap form sudah diisi.
@@ -628,7 +826,16 @@ export default function PNLControlCenter({
       if (!error && data) {
         const map = {};
         data.forEach(item => {
-          const key = `${item.partner_name}|${item.branch}|${item.mpc_mp3}|${item.month}|${item.year}`;
+          // FIX (bug "sudah isi tapi Control Center tetap Kosong"): sisi
+          // masterData (dibangun di page.jsx, lihat mapDataV2.push) selalu
+          // nyetel mpc_mp3: null khusus utk entri MDI/V2 - sedangkan baris DB
+          // pnl_reports_v2.mpc_mp3 ternyata "" (string kosong), BUKAN null.
+          // Key di sini (dari DB) jadi selalu beda drpd key di getStatusInfo
+          // (dari masterData) persis di segmen mpc_mp3 ("" vs "null" stringified
+          // di template literal) - akibatnya statusMap LOOKUP SELALU MISS,
+          // partner yg udah isi data tetap kebaca Kosong/EMPTY. Disamakan:
+          // kedua sisi normalisasi mpc_mp3 falsy (null/undefined/"") jadi "".
+          const key = `${item.partner_name}|${item.branch}|${item.mpc_mp3 || ""}|${item.month}|${item.year}`;
           map[key] = item;
         });
         setStatusMap(map);
@@ -763,18 +970,27 @@ export default function PNLControlCenter({
     setSavingKeys(prev => { const n = new Set(prev); n.delete(key); return n; });
   }, [confirmModal]);
 
+  // BARU (permintaan user - "tracking proses pengisian pendapatan
+  // pengeluaran bar progress dari total kolom yang ada"): `fillInfo`
+  // (pendPct/pengPct dkk, lihat getFillInfo) SELALU disertakan di tiap
+  // return getStatusInfo - dipakai StatusCell utk gambar progress bar,
+  // independen dari status EMPTY/DRAFT/FINALIZED (sel EMPTY pun bisa
+  // punya fillInfo >0% kalau partner baru mulai isi tapi belum lolos
+  // heuristik "SPM-only" di bawah).
   const getStatusInfo = useCallback((row, month, year) => {
-    const key  = `${row.partner_name}|${row.branch_name}|${row.mpc_mp3}|${month}|${year}`;
+    const key  = `${row.partner_name}|${row.branch_name}|${row.mpc_mp3 || ""}|${month}|${year}`;
     const item = statusMap[key];
-    if (!item) return { status: "EMPTY", notes: null, updatedAt: null };
+    const fillInfo = getFillInfo(item, isV2);
+    if (!item) return { status: "EMPTY", notes: null, updatedAt: null, fillInfo };
 
     if (isV2) {
       const { _pendFilled: p, _pengFilled: e } = item;
-      if (!p && !e) return { status: "EMPTY", notes: null, updatedAt: null };
+      if (!p && !e) return { status: "EMPTY", notes: null, updatedAt: null, fillInfo };
       return {
         status:    p && e ? "FINALIZED" : "DRAFT",
         notes:     p && e ? "Form Pendapatan & Form Pengeluaran sudah diisi." : p ? "Baru Form Pendapatan yang diisi." : "Baru Form Pengeluaran yang diisi.",
         updatedAt: item.updated_at || null,
+        fillInfo,
       };
     }
 
@@ -798,14 +1014,14 @@ export default function PNLControlCenter({
       // sekali, partnerPortion = 0) maka tetap dianggap belum diisi (EMPTY).
       if (month === "Januari" || month === "Februari") {
         if (Math.abs(partnerPortion) < 1) {
-          return { status: "EMPTY", notes: null, updatedAt: null };
+          return { status: "EMPTY", notes: null, updatedAt: null, fillInfo };
         }
       }
       // Bulan lain: hanya anggap "SPM-only" bila total revenue tidak negatif
       // (nilai negatif = sudah ada input partner, jangan disembunyikan) dan
       // kontribusi partner ≤ 0.
       else if (gtr >= 0 && partnerPortion <= 0) {
-        return { status: "EMPTY", notes: null, updatedAt: null };
+        return { status: "EMPTY", notes: null, updatedAt: null, fillInfo };
       }
     }
 
@@ -813,6 +1029,7 @@ export default function PNLControlCenter({
       status:    item.is_finalized ? "FINALIZED" : "DRAFT",
       notes:     item.validation_notes || null,
       updatedAt: item.finalized_at || item.updated_at || null,
+      fillInfo,
     };
   }, [statusMap, isV2]);
 
@@ -900,6 +1117,28 @@ export default function PNLControlCenter({
   const totalDisabled = rows.reduce((a,r) => a + r.visRangeDisabledMask.filter(Boolean).length, 0);
   const pct           = totalCells > 0 ? Math.round((finalCells/totalCells)*100) : 0;
 
+  const handleExportImage = async () => {
+    setExportBusy(true);
+    try {
+      const [{ default: html2canvas }] = await Promise.all([import("html2canvas")]);
+      // kasih waktu 1 frame biar node tersembunyi (exportCaptureRef)
+      // selesai render DOM-nya dulu sebelum di-capture.
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const node = exportCaptureRef.current;
+      if (!node) throw new Error("Gagal menyiapkan gambar.");
+      const canvas = await html2canvas(node, { scale: 2, backgroundColor: "#ffffff", useCORS: true });
+      const dataUrl = canvas.toDataURL("image/png");
+      const a = document.createElement("a");
+      a.href = dataUrl;
+      a.download = `pnl_control_center${isV2 ? "_v2" : ""}_${activeMonth}_${activeYear}.png`;
+      document.body.appendChild(a); a.click(); document.body.removeChild(a);
+    } catch (e) {
+      console.error("Export gambar gagal:", e);
+    } finally {
+      setExportBusy(false);
+    }
+  };
+
   const COL_FIXED = [72, 110, 190, 190, 72];
   const colWidths = [...COL_FIXED, ...visibleCols.map(() => 54)];
 
@@ -917,6 +1156,7 @@ export default function PNLControlCenter({
 
   return (
     <div style={{ display:"flex",flexDirection:"column",gap:22 }}>
+      <style>{`@keyframes cc-spin{from{transform:rotate(0)}to{transform:rotate(360deg)}}`}</style>
       <ConfirmDisableModal payload={confirmModal} onConfirm={handleConfirmDisable} onCancel={()=>setConfirmModal(null)} t={t} d={d}/>
 
       {/* Title */}
@@ -987,6 +1227,19 @@ export default function PNLControlCenter({
           />
         </div>
         <MonthPicker selected={selectedKeys} onChange={setSelectedKeys} t={t} d={d} variant={variant}/>
+        {/* BARU - "Export Gambar": unduh ringkasan progress pengisian sbg
+            PNG, utk dibagikan ke grup/atasan tanpa perlu screenshot
+            manual tabelnya. MonthPicker kecil di sampingnya KHUSUS milih
+            bulan mana yg mau di-track di gambar - independen dari filter
+            bulan tabel utama (bisa beda). */}
+        <div style={{ display:"flex",alignItems:"center",gap:6,padding:"4px 4px 4px 12px",borderRadius:10,border:`1px solid ${t.inputBd}`,background:t.card }}>
+          <span style={{ fontSize:11,fontWeight:700,color:t.mid,letterSpacing:"0.03em",whiteSpace:"nowrap" }}>Track:</span>
+          <MonthPicker selected={exportSelectedKeys} onChange={setExportSelectedKeys} t={t} d={d} variant={variant}/>
+          <button onClick={handleExportImage} disabled={exportBusy}
+            style={{ display:"flex",alignItems:"center",gap:7,height:32,padding:"0 14px",borderRadius:8,border:"none",background:t.teal||"#0D9488",color:"#fff",fontSize:13,fontWeight:700,cursor:exportBusy?"wait":"pointer",flexShrink:0 }}>
+            {exportBusy ? <Loader2 size={15} style={{ animation:"cc-spin 0.8s linear infinite" }}/> : <Image size={15}/>} Export Gambar
+          </button>
+        </div>
         {hasFilter && (
           <button onClick={clearFilters} style={{ display:"flex",alignItems:"center",gap:6,padding:"0 16px",height:40,borderRadius:10,background:d?"rgba(255,69,58,0.1)":"#FEE2E2",border:`1px solid ${d?"rgba(255,69,58,0.2)":"#FECACA"}`,cursor:"pointer",color:t.red,fontSize:13,fontWeight:600 }}>
             <X size={16} strokeWidth={2.5}/><span>Reset Filter</span>
@@ -1140,6 +1393,139 @@ export default function PNLControlCenter({
             </table>
           </div>
         )}
+      </div>
+
+      {/* BARU - node TERSEMBUNYI khusus utk di-capture handleExportImage
+          (off-screen, bukan display:none, krn html2canvas ga bisa
+          nge-capture elemen yg display:none) - dirancang sendiri spt
+          "poster" ringkas (kartu ringkasan + progress bar + daftar
+          branch sesuai filter aktif, pakai fillInfo bulan aktif saat
+          ini) supaya enak dibagikan, BUKAN screenshot tabel mentah yg
+          ada sticky header/scroll horizontal. */}
+      <div ref={exportCaptureRef} style={{ position:"fixed", top:0, left:-99999, width:1900, background:"#FFFFFF", padding:32, fontFamily:`"DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif` }}>
+        {/* Header + 4 kartu ringkasan + progress bar SEBARIS (landscape) */}
+        <div style={{ display:"flex",alignItems:"flex-end",justifyContent:"space-between",marginBottom:20,gap:24 }}>
+          <div style={{ flexShrink:0 }}>
+            <div style={{ display:"flex",alignItems:"center",gap:8,marginBottom:4 }}>
+              <div style={{ height:18,width:3,borderRadius:2,background:"linear-gradient(180deg,#ED1C24 0%,#C6168D 100%)" }}/>
+              <div style={{ fontSize:10,fontWeight:700,letterSpacing:"0.16em",textTransform:"uppercase",color:"#ED1C24" }}>Laporan Tahun {activeYear}</div>
+            </div>
+            <h1 style={{ fontSize:26,fontWeight:800,letterSpacing:"-0.04em",color:"#0B0B0D",marginBottom:4, lineHeight:1.2 }}>PNL Control Center{isV2 ? " V2" : ""}</h1>
+            <p style={{ fontSize:13,color:"#6B7280" }}>
+              Progress pengisian {exportVisibleCols.length > 1
+                ? <>per bulan ({exportVisibleCols.map(c => c.month).join(", ")}) {activeYear}</>
+                : exportVisibleCols.length === 1
+                  ? <><strong style={{ color:"#0B0B0D" }}>{exportVisibleCols[0].month} {exportVisibleCols[0].year}</strong></>
+                  : <>(tidak ada bulan dipilih)</>
+              } · {rows.length} branch
+            </p>
+          </div>
+          <div style={{ display:"flex",gap:10,flexShrink:0 }}>
+            {[
+              { label:"Pencapaian", value:`${pct}%`, color:"#1A9E90" },
+              { label:isV2?"Lengkap":"Finalized", value:finalCells, color:"#1A9E90" },
+              { label:isV2?"Sebagian":"Draft", value:draftCells, color:"#C49A00" },
+              { label:"Kosong", value:emptyCells, color:"#6B7280" },
+            ].map(c => (
+              <div key={c.label} style={{ width:140,padding:"12px 14px",borderRadius:10,border:"1px solid #E5E7EB",background:"#FAFAFA" }}>
+                <div style={{ fontSize:9.5,fontWeight:700,letterSpacing:"0.06em",textTransform:"uppercase",color:"#6B7280",marginBottom:6,whiteSpace:"nowrap" }}>{c.label}</div>
+                <div style={{ fontSize:22,fontWeight:800,letterSpacing:"-0.03em",color:c.color,lineHeight:1.1 }}>{c.value}</div>
+              </div>
+            ))}
+          </div>
+        </div>
+        <div style={{ marginBottom:24 }}>
+          <div style={{ display:"flex",justifyContent:"space-between",marginBottom:6 }}>
+            <span style={{ fontSize:12,fontWeight:600,color:"#374151" }}>Progress keseluruhan {activeYear}</span>
+            <span style={{ fontSize:12,fontWeight:700,color:"#0B0B0D" }}>{pct}%</span>
+          </div>
+          <div style={{ height:8,borderRadius:99,background:"#E5E7EB",overflow:"hidden" }}>
+            <div style={{ height:"100%",borderRadius:99,background:"linear-gradient(90deg,#32BCAD 0%,#1A9E90 100%)",width:`${pct}%` }}/>
+          </div>
+        </div>
+        {/* Grid 5 kolom, 1 KOTAK PER PARTNER (bukan per branch) - di
+            dalamnya daftar branch/area milik partner itu, masing2 dgn 2
+            bar (Pendapatan/Pengeluaran). Nama partner/branch pakai
+            whiteSpace normal (wrap bebas, BUKAN nowrap+ellipsis) krn
+            text-overflow:ellipsis sering ke-render glitch/terpotong di
+            html2canvas - wrap sampai selesai jauh lebih aman & teksnya
+            dijamin utuh ga kepotong. */}
+        {/* FIX ("malah kosong"): CSS column-count TERNYATA ga didukung
+            html2canvas dgn benar - kotaknya ke-capture tapi ISINYA kosong
+            (cuma border doang). Ganti pendekatan: bagi kartu partner ke 5
+            "kolom" lewat JS biasa (greedy bin-packing - kartu baru selalu
+            masuk ke kolom yg akumulasi tingginya PALING PENDEK saat itu,
+            diestimasi dari jumlah branch), lalu render sbg 5 flexbox
+            kolom biasa (plain block/flex layout, bukan trik CSS column) -
+            aman di-capture html2canvas & tetap rapi/rapat spt masonry. */}
+        {/* BARU (permintaan user - "pisahkan perbulannya juga" + "bisa
+            pilih bulan mana yang ingin di track"): 1 SECTION per bulan yg
+            dipilih di MonthPicker "Track" (exportSelectedKeys/
+            exportVisibleCols) - independen dari filter bulan tabel utama -
+            masing2 dgn grid-5-kolom partner sendiri & progress fillInfo
+            bulan itu. */}
+        {exportVisibleCols.map((col, vi) => {
+          const partnerGroups = Object.entries(
+            rows.reduce((acc, row) => {
+              (acc[row.partner_name] = acc[row.partner_name] || []).push(row);
+              return acc;
+            }, {})
+          ).map(([partnerName, branchRows]) => ({ partnerName, branchRows, estH: 44 + branchRows.length * 72 }));
+          const NCOL = 5;
+          const colBuckets = Array.from({ length: NCOL }, () => ({ items: [], h: 0 }));
+          partnerGroups.forEach((g) => {
+            const shortest = colBuckets.reduce((a, b) => (b.h < a.h ? b : a));
+            shortest.items.push(g);
+            shortest.h += g.estH + 12;
+          });
+          return (
+            <div key={`${col.month}|${col.year}`} style={{ marginBottom: vi < exportVisibleCols.length - 1 ? 28 : 0 }}>
+              <div style={{ display:"flex",alignItems:"center",gap:8,marginBottom:12 }}>
+                <div style={{ height:14,width:3,borderRadius:2,background:"#ED1C24" }}/>
+                <div style={{ fontSize:14,fontWeight:800,color:"#0B0B0D" }}>{col.month} {col.year}</div>
+              </div>
+              <div style={{ display:"flex", gap:12, alignItems:"flex-start" }}>
+                {colBuckets.map((bucket, ci) => (
+                  <div key={ci} style={{ flex:1, display:"flex", flexDirection:"column", gap:12, minWidth:0 }}>
+                    {bucket.items.map(({ partnerName, branchRows }) => (
+                      <div key={partnerName} style={{ borderRadius:12,border:"1px solid #E5E7EB",background:"#FFFFFF",overflow:"hidden" }}>
+                        <div style={{ padding:"10px 12px",background:"#F6F7F9",borderBottom:"1px solid #E5E7EB" }}>
+                          <div style={{ fontSize:12,fontWeight:800,color:"#0B0B0D",lineHeight:1.35,whiteSpace:"normal",wordBreak:"break-word" }}>{partnerName}</div>
+                        </div>
+                        <div>
+                          {branchRows.map((row, bi) => {
+                            const fi = getStatusInfo(row, col.month, col.year).fillInfo;
+                            return (
+                              <div key={`${row.branch_name}|${row.mpc_mp3}`} style={{ padding:"9px 12px",borderBottom: bi < branchRows.length - 1 ? "1px solid #F0F0F2" : "none" }}>
+                                <div style={{ fontSize:10.5,fontWeight:700,color:"#374151",lineHeight:1.3,whiteSpace:"normal",wordBreak:"break-word",marginBottom:1 }}>{row.branch_name}</div>
+                                <div style={{ fontSize:9,color:"#9CA3AF",lineHeight:1.3,whiteSpace:"normal",wordBreak:"break-word",marginBottom:7 }}>{row.region}</div>
+                                <div style={{ display:"flex",justifyContent:"space-between",fontSize:9,color:"#6B7280",marginBottom:2 }}>
+                                  <span>Pendapatan</span><span style={{ fontWeight:700,color:"#374151" }}>{fi?.pendPct ?? 0}%</span>
+                                </div>
+                                <div style={{ height:5,borderRadius:3,background:"#EEF0F3",overflow:"hidden",marginBottom:6 }}>
+                                  <div style={{ height:"100%",width:`${Math.min(100,fi?.pendPct ?? 0)}%`,borderRadius:3,background:(fi?.pendPct??0)>=100?"#32BCAD":"#2DA8C9" }}/>
+                                </div>
+                                <div style={{ display:"flex",justifyContent:"space-between",fontSize:9,color:"#6B7280",marginBottom:2 }}>
+                                  <span>Pengeluaran</span><span style={{ fontWeight:700,color:"#374151" }}>{fi?.pengPct ?? 0}%</span>
+                                </div>
+                                <div style={{ height:5,borderRadius:3,background:"#EEF0F3",overflow:"hidden" }}>
+                                  <div style={{ height:"100%",width:`${Math.min(100,fi?.pengPct ?? 0)}%`,borderRadius:3,background:(fi?.pengPct??0)>=100?"#32BCAD":"#2DA8C9" }}/>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ))}
+              </div>
+            </div>
+          );
+        })}
+        <div style={{ marginTop:18,fontSize:10,color:"#9CA3AF",textAlign:"right" }}>
+          Diekspor dari SandraHub · {new Date().toLocaleDateString("id-ID", { day:"numeric", month:"long", year:"numeric" })}
+        </div>
       </div>
     </div>
   );

@@ -7344,10 +7344,31 @@ export default function DSE_ProdAR({ theme, profile, onBack, category = "dse", s
         // (bukan dijumlah, krn dia saldo bukan nilai kumulatif).
         // "Both" -> jumlahkan IM3 + 3ID sekaligus (ga difilter per-brand);
         // kalau cuma 1 brand aktif tetap difilter spt sebelumnya.
-        let prodQuery = supabase.from("mf_dse_prod_ar").select("dse_code, tanggal, qty_sp, nilai_sp, nilai_fwa, qty_voucher, nilai_voucher, nilai_saldo, ar_piutang").in("dse_code", codes);
-        prodQuery = isRangeMode ? prodQuery.in("tanggal", sortedSelectedDates).order("tanggal", { ascending: true }) : prodQuery.eq("tanggal", entryDate);
-        const { data: prod, error: e2 } = await prodQuery;
-        if (e2) throw e2;
+        // BUGFIX (laporan user 2026-12-09 - "INHIL punya Ardi aja yg gak
+        // cocok, kalau dijumlahin daily ditotalin 2.198.000 tapi di full
+        // amount cuma 1.736.000, tanggal 30 nya gak masuk hitungan"): query
+        // ini (sumber agregasi roster & mcSummary, termasuk Qty SP) SEBELUMNYA
+        // ga dipaginasi - utk periode Full Month, total baris = jumlah DSE x
+        // jumlah tanggal tercentang, gampang ngelewatin limit default
+        // PostgREST/Supabase (1000 baris/request) begitu scope-nya 1 branch
+        // penuh sebulan (cth PEKANBARU = 49 DSE x 30 hari = ~1470 baris,
+        // sudah dicek nyata 1130 baris - >1000). Baris yg kepotong SELALU di
+        // ujung (tanggal2 terakhir, krn di-order tanggal ascending), makanya
+        // simptomnya selalu "tanggal akhir bulan ga kehitung" - utk BANYAK
+        // DSE skaligus, cuma ketauan dari 1 laporan user. Dipaginasi PAGE
+        // loop spt query lain yg sejenis di file ini.
+        const buildProdQuery = () => {
+          let q = supabase.from("mf_dse_prod_ar").select("dse_code, tanggal, qty_sp, nilai_sp, nilai_fwa, qty_voucher, nilai_voucher, nilai_saldo, ar_piutang").in("dse_code", codes);
+          return isRangeMode ? q.in("tanggal", sortedSelectedDates).order("tanggal", { ascending: true }) : q.eq("tanggal", entryDate);
+        };
+        const PAGE_PROD2 = 1000;
+        const prod = [];
+        for (let from2 = 0; ; from2 += PAGE_PROD2) {
+          const { data: prodPage2, error: e2 } = await buildProdQuery().range(from2, from2 + PAGE_PROD2 - 1);
+          if (e2) throw e2;
+          prod.push(...(prodPage2 || []));
+          if (!prodPage2 || prodPage2.length < PAGE_PROD2) break;
+        }
         (prod || []).forEach((p) => {
           const g = byGroup[groupOf[p.dse_code]];
           if (!g) return;
@@ -7540,11 +7561,30 @@ export default function DSE_ProdAR({ theme, profile, onBack, category = "dse", s
           // SP/Voucher/Saldo -> dijumlahkan. AR/Piutang bukan nilai kumulatif
           // (dia saldo), jadi dipakai ar_piutang pada tanggal TERCENTANG yg
           // paling baru per dse_code+brand (bukan dijumlah).
-          const { data: prod, error: e2 } = await supabase
-            .from("mf_dse_prod_ar").select("*")
-            .in("tanggal", sortedSelectedDates).in("dse_code", codes)
-            .order("tanggal", { ascending: true });
-          if (e2) throw e2;
+          // BUGFIX (laporan user - "INHIL punya Ardi aja yg gak cocok, kalau
+          // dijumlahin daily ditotalin 2.198.000 tapi di full amount cuma
+          // 1.736.000, tanggal 30 nya gak masuk hitungan"): query ini SEBELUMNYA
+          // ga dipaginasi sama sekali (beda sama query dses/periodRows di atas
+          // yg udah dipaginasi pakai PAGE loop) - akibatnya kalau total baris
+          // (jumlah DSE x jumlah tanggal tercentang) ngelewatin limit default
+          // PostgREST/Supabase (1000 baris per request), baris PALING UJUNG
+          // (tanggal2 terakhir di bulan, krn di-order tanggal ascending)
+          // kepotong DIAM2 tanpa error - utk branch PEKANBARU penuh 1 bulan
+          // aja udah >1130 baris (>1000), jadi tanggal 30 ilang utk BANYAK DSE
+          // sekaligus, bukan cuma 1 DSE spt yg kelihatan dari 1 laporan user.
+          // Dipaginasi persis spt query lain di file ini (PAGE=1000 loop).
+          const PAGE_PROD = 1000;
+          const prod = [];
+          for (let from = 0; ; from += PAGE_PROD) {
+            const { data: prodPage, error: e2 } = await supabase
+              .from("mf_dse_prod_ar").select("*")
+              .in("tanggal", sortedSelectedDates).in("dse_code", codes)
+              .order("tanggal", { ascending: true })
+              .range(from, from + PAGE_PROD - 1);
+            if (e2) throw e2;
+            prod.push(...(prodPage || []));
+            if (!prodPage || prodPage.length < PAGE_PROD) break;
+          }
           const map = {};
           const uploaderIds = new Set();
           (prod || []).forEach((r) => {
@@ -10692,7 +10732,15 @@ export default function DSE_ProdAR({ theme, profile, onBack, category = "dse", s
                 {tab !== "ar" ? (
                   <>
                     <StatTile t={t} icon={<CircleDollarSign size={13} color={t.teal} />} label="Total Penjualan" value={isSummaryLoading ? <NumSkeleton t={t} width={72} height={20} /> : `Rp ${fmtID(mcSummary.totalPenjualan)}`} sub="SP + FWA + Voucher + Saldo" />
-                    <StatTile t={t} icon={<SimCardIcon size={13} />} label="Penjualan SP" value={isSummaryLoading ? <NumSkeleton t={t} width={72} height={20} /> : `Rp ${fmtID(mcSummary.nilaiSp)}`} />
+                    <StatTile t={t} icon={<SimCardIcon size={13} />} label="Penjualan SP" value={isSummaryLoading ? <NumSkeleton t={t} width={72} height={20} /> : `Rp ${fmtID(mcSummary.nilaiSp)}`}
+            // UPDATE (permintaan user - "pada bulan november dan desember tambahkan
+            // qty sp di summary cardnya sesuai dengan filter yang dipilih"): mulai
+            // Nov 2026 (NOV_QTY_OVERRIDE_MONTH) qty_sp mulai ditrack (override utk
+            // Nov, mandatory mulai Des via QTY_SP_MANDATORY_START_DATE) - tampilkan
+            // sbg sub-info di card Penjualan SP, ikut filter aktif krn mcSummary.qtySp
+            // sudah dihitung dari columnFilteredDse (baris ~9153-9202).
+            sub={calViewMonth >= "2026-11" ? (isSummaryLoading ? undefined : `Qty: ${fmtID(mcSummary.qtySp)}`) : undefined}
+          />
                     <StatTile t={t} icon={<Router size={13} />} label="Penjualan FWA" value={isSummaryLoading ? <NumSkeleton t={t} width={72} height={20} /> : `Rp ${fmtID(mcSummary.nilaiFwa)}`} />
                     <StatTile t={t} icon={<Ticket size={13} />} label="Penjualan Voucher" value={isSummaryLoading ? <NumSkeleton t={t} width={72} height={20} /> : `Rp ${fmtID(mcSummary.nilaiVoucher)}`} />
                     <StatTile t={t} icon={<Wallet size={13} />} label="Penjualan Saldo" value={isSummaryLoading ? <NumSkeleton t={t} width={72} height={20} /> : `Rp ${fmtID(mcSummary.nilaiSaldo)}`} />
