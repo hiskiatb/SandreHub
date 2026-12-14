@@ -92,10 +92,35 @@ function mergeRows(rows) {
   return merged;
 }
 
+// BUGFIX (laporan user 2026-12-11 - "summary ... tidak sesuai dengan yang
+// di input di form pendapatan dan pengeluaran"): asumsi lama di komentar
+// ini ("item id OPEX/SDM vs MARKETING COST/CoM tidak pernah bentrok")
+// TERNYATA SALAH setelah fitur Depo dibikin (lihat PNL_FormPengeluaranV2.jsx)
+// - Cost of Money SEKARANG ikut pindah ke level Depo (step "OPEX & Cost of
+// Money" di Langkah 1, pakai depoAllValues yg sama dgn OPEX), DAN banyak
+// baris LAMA `pnl_pengeluaran_mc_v2.pengeluaran_data` (dari SEBELUM fitur
+// Depo ada, saat SDM masih diisi di level District) masih nyimpen key SDM
+// (cth benefit_admin_wh, remun_tss_spv, benefit_md, dll - dicek langsung
+// ke DB, bukan cuma 1-2 baris) yg TIDAK PERNAH DIBERSIHKAN. Summary
+// sebelumnya gabung SEMUA key dari tabel MC + tabel Depo tanpa saring -
+// akibatnya nilai SDM dari baris lama di tabel MC ikut DIJUMLAHKAN LAGI di
+// atas nilai SDM yg sudah benar dari tabel Depo (double count), bikin
+// Total Pengeluaran Summary lebih besar drpd yg kelihatan di Form
+// Pengeluaran (yg cuma baca SDM dari Depo). Fix: baris dari
+// pnl_pengeluaran_mc_v2 SEKARANG disaring HANYA item id katalog "MARKETING
+// COST" (satu2nya kategori yg benar2 masih di level District skrg) sebelum
+// masuk mergeExpRows/byMc - key SDM/OPEX/CoM sisa lama di tabel itu
+// diabaikan total, konsisten sama apa yg Form Pengeluaran V2 baca (sumber
+// kebenarannya cuma pnl_pengeluaran_depo_v2 utk OPEX/SDM/CoM).
+const MC_LEVEL_ITEM_IDS = new Set(PENGELUARAN_CATALOG.filter((it) => it.step === "MARKETING COST").map((it) => it.id));
+function filterMcLevelOnly(vals) {
+  const out = {};
+  Object.keys(vals || {}).forEach((id) => { if (MC_LEVEL_ITEM_IDS.has(id)) out[id] = vals[id]; });
+  return out;
+}
+
 // Gabung banyak baris pnl_pengeluaran_depo_v2/pnl_pengeluaran_mc_v2 jadi
-// 1 object pengeluaran_data dgn menjumlah tiap item.total - item id di
-// katalog OPEX/SDM (Depo) vs MARKETING COST/COST OF MONEY (District) TIDAK
-// pernah bentrok, jadi aman digabung additif begitu saja.
+// 1 object pengeluaran_data dgn menjumlah tiap item.total.
 function mergeExpRows(rows) {
   const merged = {};
   (rows || []).forEach((r) => {
@@ -268,7 +293,8 @@ export default function PNL_SummaryV2({ theme, activeContext, partnerScope, canE
         });
       });
       const byMc = {};
-      (mcExpRes.data || []).forEach((r) => {
+      const mcExpRowsFiltered = (mcExpRes.data || []).map((r) => ({ ...r, pengeluaran_data: filterMcLevelOnly(r.pengeluaran_data) }));
+      mcExpRowsFiltered.forEach((r) => {
         const label = r.mc || "(District tidak dikenal)";
         const vals = r.pengeluaran_data || {};
         Object.keys(vals).forEach((id) => {
@@ -278,7 +304,7 @@ export default function PNL_SummaryV2({ theme, activeContext, partnerScope, canE
           byMc[id][label] = (byMc[id][label] || 0) + amt;
         });
       });
-      setExpLoaded({ key: aggKey, data: mergeExpRows([...(mcExpRes.data || []), ...depoExpRows]), byDepo, byMc });
+      setExpLoaded({ key: aggKey, data: mergeExpRows([...mcExpRowsFiltered, ...depoExpRows]), byDepo, byMc });
     })();
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps

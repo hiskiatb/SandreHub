@@ -11,6 +11,8 @@ import { useRouter } from "next/navigation";
 import { motion, AnimatePresence } from "framer-motion";
 import { Sun, Moon, ChevronRight, Settings, Lock, X, Eye, EyeOff } from "lucide-react";
 import { HubLogo } from "../../components/HubLogo";
+import supabase from "../../lib/supabase";
+import { resumeOAuthReturn } from "../../lib/oauthReturn";
 // Catatan: PwaInstallBanner (komponen "Instal aplikasi ke Home Screen")
 // sengaja TIDAK di-import/ditampilkan di sini (halaman pilih platform).
 // SandraHub punya banner-nya sendiri di /sandra/login, dan MartaHub punya
@@ -93,6 +95,12 @@ const FITRA_BASEHEALTH = {
 
 export default function HubPickerPage() {
   const router     = useRouter();
+  // Kembali dari login Google SandraHub Mobile → lanjutkan ke tujuan yang disimpan
+  useEffect(() => {
+    let alive = true;
+    resumeOAuthReturn(supabase).then((next) => { if (alive && next) router.replace(next); }).catch(() => {});
+    return () => { alive = false; };
+  }, [router]);
   const [d, setD]  = useState(false);
   const [hover, setHover] = useState(null);
   const t = mk(d);

@@ -23,7 +23,7 @@ import {
   Table2, Wallet, PanelLeftClose, PanelLeftOpen,
   FileSpreadsheet, Users, Key, Briefcase, Wrench, Mail, Sparkles, Archive,
   Database, TrendingUp, UserRoundCog, Landmark,
-  Pencil, Check, Loader2, Upload, Trophy,
+  Pencil, Check, Loader2, Upload, Trophy, CardSim,
 } from "lucide-react";
 
 import FormPendapatan   from "./components/PNL_FormPendapatan";
@@ -55,6 +55,7 @@ import KodeOtoritas     from "./components/KodeOtoritas";
 import MFTS_Module      from "./components/MFTS_Module";
 import MenuAccessManager from "./components/MenuAccessManager";
 import PTS_Module        from "./components/PTS_Module";
+import DTU_Module, { DTU_RosterManager } from "./components/DTU_Module"; // DTU Vanity Number (pelacakan SP NICE) — akses SPM, Admin Circle, Admin Partner, Admin Area; Admin MC tidak
 import ReportMerge_Module from "./components/ReportMerge_Module";
 import PNL_MPX_Menu       from "./components/PNL_MPX_Menu";
 import AdminMcMapping     from "./components/AdminMcMapping";
@@ -281,7 +282,7 @@ const getCurrentYear      = () => CURRENT_YEAR.toString();
 const DATA_PROVIDED_BULK_VIEW = "data-provided-bulk-v2"; // dideklarasikan di sini (BUKAN di dekat PNL_VIEWS_V2 di bawah) krn dipakai duluan oleh HIDE_DATE_PICKER_VIEWS tepat di bawah ini - const harus sudah ada sebelum dipakai (TDZ).
 const DSE_SELLIN_COMPARE_VIEW = "dse-sellin-compare"; // BARU (permintaan user - "fitur upload file ini... khusus utk tampilan spm_sumatera dulu... dibandingkan dengan data penjualan dse")
 const SDM_LEVEL_CONFIG_VIEW = "sdm-level-config"; // BARU - admin atur level tiap item SDM via drag & drop (lihat PNL_SdmLevelConfig.jsx)
-const HIDE_DATE_PICKER_VIEWS    = new Set(["overview","control-center","pivot-summary","pnl-mpx-v2","control-center-v2","pivot-summary-v2","payout-tracker","admin-panel","import-wizard","sdp-status","sdp2","mc-cluster","kode-otoritas","mfts","menu-access","promotor-tracking","pnl-mpx","dse-prod-ar","user-management","summary-v2","pendapatan-v2","pengeluaran-v2",DATA_PROVIDED_BULK_VIEW,DSE_SELLIN_COMPARE_VIEW,SDM_LEVEL_CONFIG_VIEW]); // UPDATE (permintaan user - "pindahkan period selector yg sebelumnya disamping navbar, jadi di sebelah kanan button pengeluaran, rata kanan"): date picker global di navbar disembunyikan khusus utk 3 tab Summary/Pendapatan/Pengeluaran V2 - gantinya dipasang ulang di baris tab (lihat blok "Laporan P&L" V2 di bawah).
+const HIDE_DATE_PICKER_VIEWS    = new Set(["overview","dtu-vanity","control-center","pivot-summary","pnl-mpx-v2","control-center-v2","pivot-summary-v2","payout-tracker","admin-panel","import-wizard","sdp-status","sdp2","mc-cluster","kode-otoritas","mfts","menu-access","promotor-tracking","pnl-mpx","dse-prod-ar","user-management","summary-v2","pendapatan-v2","pengeluaran-v2",DATA_PROVIDED_BULK_VIEW,DSE_SELLIN_COMPARE_VIEW,SDM_LEVEL_CONFIG_VIEW]); // UPDATE (permintaan user - "pindahkan period selector yg sebelumnya disamping navbar, jadi di sebelah kanan button pengeluaran, rata kanan"): date picker global di navbar disembunyikan khusus utk 3 tab Summary/Pendapatan/Pengeluaran V2 - gantinya dipasang ulang di baris tab (lihat blok "Laporan P&L" V2 di bawah).
 
 // Daftar role di tabel profiles, dipakai dropdown "Pilih Role" di menu
 // User Management (permintaan user - "beda beda untuk detailnya"). ready:
@@ -292,6 +293,7 @@ const USER_MGMT_ROLES = [
   { k: "admin_partner",               label: "Partner Level",                 ready: true },
   { k: "admin_circle",                label: "Circle",                        ready: true },
   { k: "admin_region",                label: "Region Level",                  ready: true },
+  { k: "dtu_roster",                  label: "DTU FTTH",                      ready: true },
   { k: "spm_sumatera",                label: "SPM Sumatera",                  ready: false },
   { k: "marketing_sumatera_program",  label: "Marketing Sumatera Program",    ready: false },
   { k: "ioh_north_sumatera",          label: "IOH North Sumatera",            ready: false },
@@ -345,6 +347,7 @@ const CONTROLLABLE_MENUS = {
   "payout-tracker": "Payout Tracker",
   "sdp-status":     "SDP Management (Archive)",
   "mfts":           "Pemenuhan Manpower",
+  "dtu-vanity":     "DTU Vanity Number",
 };
 const menuKeyForView = (v) => (PNL_VIEWS.has(v) ? "summary" : v);
 
@@ -699,6 +702,8 @@ export default function DashboardPage() {
   // "Admin MC" - itu istilah beda, permintaan user: "admin MC itu bukan
   // finance mpx").
   const [umRole,            setUmRole]             = useState("admin_mc");
+  // DTU: mapping TL/AE/SM bisa diubah dari menu DTU (tab Roster) maupun User Management - tab awal saat pindah laman
+  const [dtuInitTab,        setDtuInitTab]         = useState(null);
   // Sub-menu langsung ke 4 modul di dalam "MPX P&L Report" — collapsed
   // default; klik label menu tetap buka layar PNL_MPX_Menu, chevron ini
   // cuma pintasan sidebar.
@@ -781,6 +786,8 @@ export default function DashboardPage() {
   const isReadOnly      = isIOHAny;
   const canMonitor      = isSPM || isIOHAny || isMPX;
   const canSdp          = isSPM || isSDPMember || isIOHAny;   // IOH: lihat saja (read-only)
+  // DTU Vanity Number: SPM, Admin Circle (verifikasi + upload GA), Admin Partner (MDI) & Admin Area (upload/alokasi). Admin MC sengaja TIDAK.
+  const canDtu          = hasAnyRole(profile, ["spm_sumatera", "admin_circle", "admin_partner", "admin_area"]);
   const canReportMerge   = isSPM || isIOHAny;   // Report Merge: SPM Sumatera + Internal IOH, Admin Partner (MDI) TIDAK boleh
   // Audiens asli menu "MPX P&L Report V1" di sidebar (permintaan user -
   // "untuk mpx p&l report v1 pindahkan ke archive") - dipisah jadi
@@ -1523,6 +1530,7 @@ export default function DashboardPage() {
                   {/* Smart Mail Sumatera dikeluarkan dari Archive, ditaruh tepat di bawah Payout Tracker (permintaan Saila 2026-11-27). */}
                   {canReportMerge && <SNavItem icon={<Mail size={14} />}         label="Smart Mail Sumatera" active={view === "report-merge"}     onClick={() => navigate("report-merge")} />}
                   {canSdp       && <SNavItem icon={<Store size={14} />}       label="SDP Management"       active={view === "sdp2"}           onClick={() => navigate("sdp2")} />}
+                  {canDtu       && <SNavItem icon={<CardSim size={14} />}  label="DTU Vanity Number"    active={view === "dtu-vanity"}     maint={menuMaint("dtu-vanity")} onClick={() => { setDtuInitTab(null); navigate("dtu-vanity"); }} />}
                   {/* UPDATE (permintaan user - "mapping admin mc itu
                       seharusnya didalam dse prod, bukan menjadi menu
                       terpisah, namanya user management"): nav item & card
@@ -1859,6 +1867,14 @@ export default function DashboardPage() {
                       desc="Blast Email Report serta surat Partner SDP & MDI: generate PDF, approval, dan kirim email."
                       tag={isSPM ? "SPM" : "IOH"} active={true} onClick={() => navigate("report-merge")} t={t} d={d}
                       accent={{ color: d ? "#818CF8" : "#4F46E5", bg: d ? "rgba(129,140,248,0.11)" : "rgba(79,70,229,0.07)", bd: d ? "rgba(129,140,248,0.28)" : "rgba(79,70,229,0.16)", shadow: "rgba(79,70,229,0.16)" }} />
+                  )}
+
+                  {/* DTU Vanity Number — SPM, Admin Circle, Admin Partner, Admin Area (Admin MC tidak) */}
+                  {canDtu && (
+                    <DashCard icon={<CardSim size={20} />} title="DTU Vanity Number"
+                      desc="Lacak kartu SP NICE dari whitelist MDI ke TL, AE, pelanggan FTTH, sampai GA & usage."
+                      tag="Baru" active={true} onClick={() => { setDtuInitTab(null); navigate("dtu-vanity"); }} t={t} d={d}
+                      accent={{ color: d ? "#F472B6" : "#C6168D", bg: d ? "rgba(244,114,182,0.12)" : "rgba(198,22,141,0.07)", bd: d ? "rgba(244,114,182,0.3)" : "rgba(198,22,141,0.18)", shadow: "rgba(198,22,141,0.16)" }} />
                   )}
 
                   {/* SDP Management — SPM, BSM, CSE, PIC, dan IOH (lihat saja) */}
@@ -2206,6 +2222,22 @@ export default function DashboardPage() {
                 ) : umRole === "admin_circle" ? (
                   <AdminLevelMapping theme={theme} roleValue={umRole} roleOptions={USER_MGMT_ROLES} onRoleChange={setUmRole}
                     col="circle" roleKey="admin_circle" label="Circle" maxSlots={10} />
+                ) : umRole === "dtu_roster" ? (
+                  <>
+                    <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 16, flexWrap: "wrap" }}>
+                      <div style={{ fontSize: 11, fontWeight: 600, color: t.mid, textTransform: "uppercase", letterSpacing: 0.3 }}>Pilih Role</div>
+                      <div style={{ position: "relative" }}>
+                        <select value={umRole} onChange={(e) => setUmRole(e.target.value)}
+                          style={{ appearance: "none", WebkitAppearance: "none", height: 38, padding: "0 32px 0 14px", borderRadius: 9, border: `1px solid ${t.inputBd}`, background: t.inputBg, color: t.hi, fontSize: 13, fontWeight: 600, cursor: "pointer" }}>
+                          {USER_MGMT_ROLES.filter((r) => r.ready).map((r) => (
+                            <option key={r.k} value={r.k}>{r.label}</option>
+                          ))}
+                        </select>
+                        <ChevronDown size={14} color={t.lo} style={{ position: "absolute", right: 12, top: "50%", transform: "translateY(-50%)", pointerEvents: "none" }} />
+                      </div>
+                    </div>
+                    <DTU_RosterManager theme={theme} onOpenDtu={() => { setDtuInitTab("roster"); navigate("dtu-vanity"); }} />
+                  </>
                 ) : umRole === "admin_region" ? (
                   <AdminLevelMapping theme={theme} roleValue={umRole} roleOptions={USER_MGMT_ROLES} onRoleChange={setUmRole}
                     col="region" roleKey="admin_region" label="Region Level" maxSlots={10} />
@@ -2331,6 +2363,18 @@ export default function DashboardPage() {
             )}
 
             {/* ── Kelola Menu (SPM) ── */}
+            {view === "dtu-vanity" && canDtu && !viewUnderMaint && (
+              <motion.div key="dtu" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ duration: 0.18 }}>
+                <button className="back-btn" onClick={() => navigate("overview")} style={{ marginBottom: 22 }}><ChevronLeft size={15} /> Kembali ke Daftar Menu</button>
+                <div style={{ borderRadius: 12, border: `1px solid ${t.line}`, background: t.surface, boxShadow: t.shadowSm, overflow: "hidden" }}>
+                  <div style={{ padding: "24px 28px" }}>
+                    <DTU_Module theme={theme} profile={profile} initialTab={dtuInitTab}
+                      onOpenUserMgmt={isTrueSPM ? () => { setUmRole("dtu_roster"); navigate("user-management"); } : null} />
+                  </div>
+                </div>
+              </motion.div>
+            )}
+
             {view === "menu-access" && isSPM && (
               <motion.div key="ma" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ duration: 0.18 }}>
                 <button className="back-btn" onClick={() => navigate("overview")} style={{ marginBottom: 22 }}><ChevronLeft size={15} /> Kembali ke Daftar Menu</button>

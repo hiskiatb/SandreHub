@@ -1,0 +1,16 @@
+{
+  "name": "SandraHub · DTU FTTH",
+  "short_name": "SandraHub",
+  "description": "Pelacakan kartu SP NICE (Vanity Number) untuk TL dan AE FTTH.",
+  "start_url": "/dtu",
+  "scope": "/dtu",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#F4F5F7",
+  "theme_color": "#F4F5F7",
+  "icons": [
+    { "src": "/sandra-icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/sandra-icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/sandra-icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

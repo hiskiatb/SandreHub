@@ -1,9 +1,12 @@
+"use client";
+import { useId } from "react";
 // Logo WhatsApp resmi (bulatan gradasi hijau + cincin putih + gagang telepon
 // putih) - dipakai konsisten di semua tombol "Hubungi Call Center via
 // WhatsApp" (app promotor & dashboard SPM Sumatera).
-let _uid = 0;
+// id gradien dari useId (stabil antara render server & klien) — penghitung
+// global sebelumnya bikin hydration mismatch di halaman yang di-SSR.
 export function WhatsAppIcon({ size = 20 }) {
-  const gradId = `wa-grad-${++_uid}`;
+  const gradId = `wa-grad-${useId().replace(/:/g, "")}`;
   return (
     <svg width={size} height={size} viewBox="0 0 48 48" aria-hidden fill="none" xmlns="http://www.w3.org/2000/svg">
       <defs>

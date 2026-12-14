@@ -8728,7 +8728,7 @@ export default function DSE_ProdAR({ theme, profile, onBack, category = "dse", s
           let rows = [];
           while (true) {
             const { data: prodPage, error: e2 } = await supabase.from("mf_dse_prod_ar")
-              .select("dse_code, tanggal, nilai_sp, nilai_fwa, nilai_voucher, nilai_saldo")
+              .select("dse_code, tanggal, qty_sp, nilai_sp, nilai_fwa, nilai_voucher, nilai_saldo")
               .in("dse_code", chunk).eq("tanggal", dt)
               .range(pf, pf + PAGE - 1);
             if (e2) throw e2;
@@ -8767,13 +8767,48 @@ export default function DSE_ProdAR({ theme, profile, onBack, category = "dse", s
         return;
       }
       allRows.sort((a, b) => (a.tanggal === b.tanggal ? (a.dse_code || "").localeCompare(b.dse_code || "") : a.tanggal.localeCompare(b.tanggal)));
-      const head = ["#", "Tanggal", "Kode DSE", "Partner", "Region", "Area", "District", "Nama DSE", "Penjualan SP (Rp)", "Penjualan FWA (Rp)", "Penjualan Voucher (Rp)", "Penjualan Saldo (Rp)", "Total Penjualan (Rp)"];
+      // BARU (permintaan user - "untuk export total penjualan as xlsx
+      // november, tambahkan kolom qty sp ... menampilkan data qty sp per
+      // masing masing [DSE]"): kolom "Qty SP" ditambahkan di export harian
+      // ini, diambil dari mf_dse_prod_ar.qty_sp per baris (akurat utk
+      // Desember 2026 dst, krn qty_sp memang dicatat per-hari mulai bulan
+      // itu - lihat QTY_SP_MANDATORY_START_DATE). KHUSUS November 2026,
+      // data historis qty_sp per-hari TIDAK pernah ada (selalu 0 di DB) -
+      // yg ada cuma 1 angka TOTAL bulanan di tabel terpisah
+      // `mf_dse_qty_sp_monthly_override` (diisi manual lewat Full Month,
+      // lihat showNovQtyOverride). Supaya kolom Qty SP tetap informatif &
+      // tidak 0 kosong semua kalau rentang export mencakup November,
+      // angka override itu ditaruh di baris tanggal PALING AWAL per DSE
+      // di bulan November (bukan diulang di semua baris) - biar kalau
+      // kolom ini di-SUM manual di Excel, totalnya tetap benar (bukan
+      // kali lipat jumlah hari).
+      const novDatesInRange = rangeDates.filter((dt) => dt.slice(0, 7) === "2026-11");
+      let novOverrideByCode = {};
+      if (novDatesInRange.length && codes.length) {
+        for (let i = 0; i < codes.length; i += CHUNK) {
+          const chunk = codes.slice(i, i + CHUNK);
+          const { data: novOv, error: eNov } = await supabase
+            .from("mf_dse_qty_sp_monthly_override")
+            .select("dse_code, qty_sp")
+            .eq("month", "2026-11")
+            .in("dse_code", chunk);
+          if (eNov) { console.error("gagal muat mf_dse_qty_sp_monthly_override:", eNov); continue; }
+          (novOv || []).forEach((o) => { novOverrideByCode[o.dse_code] = fRaw(o.qty_sp); });
+        }
+      }
+      const novFirstDateAssigned = new Set(); // dse_code yg sudah dpt override di baris pertamanya
+      const head = ["#", "Tanggal", "Kode DSE", "Partner", "Region", "Area", "District", "Nama DSE", "Qty SP", "Penjualan SP (Rp)", "Penjualan FWA (Rp)", "Penjualan Voucher (Rp)", "Penjualan Saldo (Rp)", "Total Penjualan (Rp)"];
       const body = allRows.map((p, i) => {
         const m = metaByCode[p.dse_code] || {};
         const sp = fRaw(p.nilai_sp), fwa = fRaw(p.nilai_fwa), vou = fRaw(p.nilai_voucher), sal = fRaw(p.nilai_saldo);
-        return [i + 1, p.tanggal, p.dse_code, m.mdi || "", m.region || "", m.branch || "", m.mc || "", m.ds_name || "", sp, fwa, vou, sal, sp + fwa + vou + sal];
+        let qtySp = fRaw(p.qty_sp);
+        if (qtySp <= 0 && p.tanggal.slice(0, 7) === "2026-11" && !novFirstDateAssigned.has(p.dse_code) && novOverrideByCode[p.dse_code] > 0) {
+          qtySp = novOverrideByCode[p.dse_code];
+          novFirstDateAssigned.add(p.dse_code);
+        }
+        return [i + 1, p.tanggal, p.dse_code, m.mdi || "", m.region || "", m.branch || "", m.mc || "", m.ds_name || "", qtySp, sp, fwa, vou, sal, sp + fwa + vou + sal];
       });
-      const ws = buildXlsxSheet(head, body, [8, 9, 10, 11, 12]);
+      const ws = buildXlsxSheet(head, body, [9, 10, 11, 12, 13]);
       const wb = XLSX.utils.book_new();
       XLSX.utils.book_append_sheet(wb, ws, "Total Penjualan");
       XLSX.writeFile(wb, `TotalPenjualan_DSE_${exportDailyFrom}_sd_${exportDailyTo}.xlsx`);

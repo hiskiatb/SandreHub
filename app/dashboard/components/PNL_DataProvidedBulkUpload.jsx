@@ -19,7 +19,7 @@ import { useMemo, useState } from "react";
 import * as XLSX from "xlsx";
 import { AlertTriangle, CheckCircle2, ChevronLeft, Download, Loader2, Upload, X } from "lucide-react";
 import supabase from "../../../lib/supabase";
-import { FONT, MONTHS_ID, toMonthInt, toYearInt, numOrZero, fmtIDR } from "./PNL_V2Shared";
+import { FONT, MONTHS_ID, toMonthInt, toYearInt, numOrZero, pctOrZero, fmtIDR } from "./PNL_V2Shared";
 
 const START_YEAR = 2026;
 const now = new Date();
@@ -102,7 +102,12 @@ export default function PNL_DataProvidedBulkUpload({ t, d, masterData, dataProvi
     const rows = areaRows.map((a) => {
       const key = `${a.partner_name.toLowerCase()}|${a.branch_name.toLowerCase()}`;
       const existing = existingMap[key];
-      return [a.partner_name, a.branch_name, ...dataProvidedRows.map((r) => numOrZero(existing?.[r.id]))];
+      // BUGFIX (lihat catatan panjang di pctOrZero, PNL_V2Shared.jsx): kolom
+      // kpi_score (isScore) BUKAN Rupiah - numOrZero disini SEBELUMNYA ikut
+      // Math.round() ke integer tiap kali template di-download (pre-fill dari
+      // data tersimpan), ngebuang desimal yg justru paling penting di KPI
+      // Score. Pakai pctOrZero utk kolom isScore saja.
+      return [a.partner_name, a.branch_name, ...dataProvidedRows.map((r) => (r.isScore ? pctOrZero(existing?.[r.id]) : numOrZero(existing?.[r.id])))];
     });
     const ws = XLSX.utils.aoa_to_sheet([header, ...rows]);
     ws["!cols"] = [{ wch: 28 }, { wch: 18 }, ...dataProvidedRows.map(() => ({ wch: 20 }))];
@@ -138,10 +143,21 @@ export default function PNL_DataProvidedBulkUpload({ t, d, masterData, dataProvi
             // template dikunci persis sama label DATA_PROVIDED_ROWS,
             // jadi cocokkan langsung by key Object dari sheet_to_json.
             const matchKey = Object.keys(row).find((k) => k.trim().toLowerCase() === r.label.trim().toLowerCase());
-            values[r.id] = numOrZero(matchKey ? row[matchKey] : row[r.label]);
+            const rawCell = matchKey ? row[matchKey] : row[r.label];
+            // BUGFIX (laporan user 2026-12-10 - "kpi scorenya 1 persen ya
+            // padahal data yang saya upload" nilainya rasio spt 0.97/1.17):
+            // kpi_score (isScore) WAJIB pakai pctOrZero, BUKAN numOrZero -
+            // numOrZero Math.round() ke integer (benar utk kolom Rupiah lain
+            // di sini spt SLA Fee/TDS, tapi menggilas SEMUA nilai rasio KPI
+            // Score jadi persis "1" sebelum sempat kesimpan ke DB).
+            values[r.id] = r.isScore ? pctOrZero(rawCell) : numOrZero(rawCell);
           });
           const existing = existingMap[key];
-          const changed = !existing || dataProvidedRows.some((r) => numOrZero(existing[r.id]) !== values[r.id]);
+          // BUGFIX: bandingin existing jg pakai pctOrZero khusus kolom isScore
+          // (konsisten sama parsing di atas) - sebelumnya numOrZero dipukul
+          // rata ke SEMUA kolom termasuk kpi_score, bikin baris KPI Score yg
+          // SEBENARNYA sama persis ditandai "changed" terus (beda pembulatan).
+          const changed = !existing || dataProvidedRows.some((r) => (r.isScore ? pctOrZero(existing[r.id]) : numOrZero(existing[r.id])) !== values[r.id]);
           const duplicate = seenKeys.has(key);
           if (key !== "|") seenKeys.add(key);
           return {

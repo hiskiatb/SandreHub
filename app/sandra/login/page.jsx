@@ -5,7 +5,7 @@ import supabase from "../../../lib/supabase";
 import { HubLogo } from "../../../components/HubLogo";
 import { LoginSuccessOverlay } from "../../../components/LoginSuccessOverlay";
 import { PwaInstallBanner } from "../../../components/PwaInstallBanner";
-import { Mail, Lock, KeyRound, Eye, EyeOff, Loader2, AlertCircle, Sun, Moon, ArrowLeft, ArrowRight, CheckCircle2, UserRound, ChevronRight, ShieldCheck } from "lucide-react";
+import { Mail, Lock, KeyRound, Eye, EyeOff, Loader2, AlertCircle, Sun, Moon, ArrowLeft, ArrowRight, CheckCircle2, UserRound, ChevronRight, ChevronDown, ShieldCheck, LayoutGrid } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 
 const FONT  = `"DM Sans",-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,system-ui,sans-serif`;
@@ -57,6 +57,14 @@ function SandraLoginInner() {
   // Promotor belum pakai SandraHub saat ini. Tidak dihapus sama sekali,
   // cuma di-gate lewat flag ini supaya mudah dinyalakan lagi nanti.
   const SHOW_PROMOTOR_LOGIN = false;
+
+  // Grup "Apps" (sama pola dgn /marta/login) - aplikasi mobile yang punya
+  // login sendiri, karena tidak semua fitur SandraHub sudah ramah HP.
+  const [appsOpen, setAppsOpen] = useState(false);
+  const appsItemVariants = {
+    closed: { opacity: 0, y: -10, scale: 0.98 },
+    open: { opacity: 1, y: 0, scale: 1, transition: { duration: 0.32, ease: [0.4, 0, 0.2, 1] } },
+  };
 
   useEffect(() => {
     setD(localStorage.getItem("hub-theme") === "dark");
@@ -533,25 +541,78 @@ function SandraLoginInner() {
           </div>
         </div>
 
-        {/* Kartu "Login sebagai Promotor" - disembunyikan via SHOW_PROMOTOR_LOGIN
-            di atas (Promotor belum pakai SandraHub untuk saat ini). JSX & handler
-            tidak dihapus, cuma tidak dirender ketika flag false. */}
-        {SHOW_PROMOTOR_LOGIN && (
-          <button onClick={()=>router.push("/promotor")}
-            style={{ marginTop:14, width:"100%", display:"flex", alignItems:"center", gap:13, padding:"14px 16px", borderRadius:14, cursor:"pointer", textAlign:"left", fontFamily:FONT,
-              background:d?"rgba(237,28,36,0.08)":"rgba(237,28,36,0.05)", border:`1.5px solid ${d?"rgba(237,28,36,0.35)":"rgba(237,28,36,0.28)"}`, transition:"transform .12s, box-shadow .15s, border-color .15s" }}
-            onMouseEnter={(e)=>{ e.currentTarget.style.boxShadow="0 8px 26px rgba(237,28,36,0.18)"; e.currentTarget.style.transform="translateY(-1px)"; }}
-            onMouseLeave={(e)=>{ e.currentTarget.style.boxShadow="none"; e.currentTarget.style.transform="none"; }}>
-            <span style={{ width:42, height:42, borderRadius:12, flexShrink:0, display:"flex", alignItems:"center", justifyContent:"center", background:"linear-gradient(135deg,#ED1C24,#C6168D)", color:"#fff", boxShadow:"0 4px 14px rgba(237,28,36,0.32)" }}>
-              <UserRound size={21} strokeWidth={2.2} />
-            </span>
-            <span style={{ flex:1, minWidth:0 }}>
-              <span style={{ display:"block", fontSize:14.5, fontWeight:800, letterSpacing:"-0.02em", color:t.hi }}>Login sebagai Promotor</span>
-              <span style={{ display:"block", fontSize:12, color:t.mid, marginTop:2 }}>Untuk tim promotor lapangan — masuk dengan akun Google</span>
-            </span>
-            <ChevronRight size={18} style={{ color:"#ED1C24", flexShrink:0 }} />
-          </button>
-        )}
+        {/* Grup "Apps" — aplikasi mobile SandraHub (DTU FTTH, dst.) dikumpulkan di
+            bawah satu header collapsible, sama seperti /marta/login. Login
+            aplikasi ini terpisah dari dashboard di atas. */}
+        <button onClick={() => setAppsOpen((o) => !o)}
+          style={{ marginTop:16, width:"100%", display:"flex", alignItems:"center", gap:13, padding:"14px 16px", borderRadius:14, cursor:"pointer", textAlign:"left", fontFamily:FONT,
+            background:d?"rgba(255,255,255,0.04)":"rgba(0,0,0,0.02)", border:`1.5px solid ${appsOpen?TEAL:t.line}`, transition:"transform .12s, box-shadow .15s, border-color .15s" }}
+          onMouseEnter={(e)=>{ e.currentTarget.style.boxShadow="0 8px 26px rgba(0,0,0,0.10)"; e.currentTarget.style.transform="translateY(-1px)"; }}
+          onMouseLeave={(e)=>{ e.currentTarget.style.boxShadow="none"; e.currentTarget.style.transform="none"; }}>
+          <span style={{ width:42, height:42, borderRadius:12, flexShrink:0, display:"flex", alignItems:"center", justifyContent:"center", background:`linear-gradient(135deg,${RED},${MAGA})`, color:"#fff", boxShadow:"0 4px 14px rgba(237,28,36,0.32)" }}>
+            <LayoutGrid size={20} strokeWidth={2.2} />
+          </span>
+          <span style={{ flex:1, minWidth:0 }}>
+            <span style={{ display:"block", fontSize:15, fontWeight:800, letterSpacing:"-0.02em", color:t.hi }}>Apps</span>
+            <span style={{ display:"block", fontSize:11.5, color:t.mid, marginTop:1 }}>SandraHub Mobile{SHOW_PROMOTOR_LOGIN ? " · Promotor" : ""}</span>
+          </span>
+          <motion.span animate={{ rotate: appsOpen ? 180 : 0 }} transition={{ duration: 0.28, ease: [0.4, 0, 0.2, 1] }} style={{ display:"flex", color:t.mid, flexShrink:0 }}>
+            <ChevronDown size={18} />
+          </motion.span>
+        </button>
+
+        <AnimatePresence initial={false}>
+          {appsOpen && (
+            <motion.div key="apps-section"
+              initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }}
+              transition={{ duration: 0.34, ease: [0.4, 0, 0.2, 1] }} style={{ overflow: "hidden" }}>
+              <motion.div
+                variants={{ open: { transition: { staggerChildren: 0.07, delayChildren: 0.06 } }, closed: { transition: { staggerChildren: 0.03, staggerDirection: -1 } } }}
+                initial="closed" animate="open" exit="closed"
+                style={{ paddingTop:10, display:"flex", flexDirection:"column", gap:10 }}>
+
+                {/* SandraHub Mobile — satu pintu untuk semua fitur versi HP (DTU FTTH,
+                    dan fitur lain menyusul). Login: email + OTP (SPM & peran lain)
+                    atau Google (AE & TL FTTH). Fitur yang tampil menyesuaikan peran. */}
+                <motion.button variants={appsItemVariants} onClick={() => router.push("/sandra/m/login")}
+                  style={{ width:"100%", display:"flex", alignItems:"center", gap:13, padding:"14px 16px", borderRadius:14, cursor:"pointer", textAlign:"left", fontFamily:FONT,
+                    background:d?"rgba(198,22,141,0.09)":"rgba(198,22,141,0.05)", border:`1.5px solid ${d?"rgba(198,22,141,0.38)":"rgba(198,22,141,0.26)"}`, transition:"transform .12s, box-shadow .15s, border-color .15s" }}
+                  onMouseEnter={(e)=>{ e.currentTarget.style.boxShadow="0 8px 26px rgba(198,22,141,0.18)"; e.currentTarget.style.transform="translateY(-1px)"; }}
+                  onMouseLeave={(e)=>{ e.currentTarget.style.boxShadow="none"; e.currentTarget.style.transform="none"; }}>
+                  <span style={{ width:42, height:42, borderRadius:12, flexShrink:0, overflow:"hidden", display:"flex", alignItems:"center", justifyContent:"center", boxShadow:"0 4px 14px rgba(198,22,141,0.18)" }}>
+                    <HubLogo variant="sandra" size={42} shadow={false} pad={0} />
+                  </span>
+                  <span style={{ flex:1, minWidth:0 }}>
+                    <span style={{ display:"block", fontSize:15, fontWeight:800, letterSpacing:"-0.02em", color:t.hi }}>SandraHub Mobile</span>
+                    <span style={{ display:"block", fontSize:11.5, color:t.mid, marginTop:1 }}>DTU FTTH · fitur lain menyusul</span>
+                  </span>
+                  <ChevronRight size={18} style={{ color:MAGA, flexShrink:0 }} />
+                </motion.button>
+
+                {/* Kartu "Login sebagai Promotor" - disembunyikan via SHOW_PROMOTOR_LOGIN
+                    di atas (Promotor belum pakai SandraHub untuk saat ini). JSX & handler
+                    tidak dihapus, cuma tidak dirender ketika flag false. */}
+                {SHOW_PROMOTOR_LOGIN && (
+                  <motion.button variants={appsItemVariants} onClick={()=>router.push("/promotor")}
+                    style={{ width:"100%", display:"flex", alignItems:"center", gap:13, padding:"14px 16px", borderRadius:14, cursor:"pointer", textAlign:"left", fontFamily:FONT,
+                      background:d?"rgba(237,28,36,0.08)":"rgba(237,28,36,0.05)", border:`1.5px solid ${d?"rgba(237,28,36,0.35)":"rgba(237,28,36,0.28)"}`, transition:"transform .12s, box-shadow .15s, border-color .15s" }}
+                    onMouseEnter={(e)=>{ e.currentTarget.style.boxShadow="0 8px 26px rgba(237,28,36,0.18)"; e.currentTarget.style.transform="translateY(-1px)"; }}
+                    onMouseLeave={(e)=>{ e.currentTarget.style.boxShadow="none"; e.currentTarget.style.transform="none"; }}>
+                    <span style={{ width:42, height:42, borderRadius:12, flexShrink:0, display:"flex", alignItems:"center", justifyContent:"center", background:"linear-gradient(135deg,#ED1C24,#C6168D)", color:"#fff", boxShadow:"0 4px 14px rgba(237,28,36,0.32)" }}>
+                      <UserRound size={21} strokeWidth={2.2} />
+                    </span>
+                    <span style={{ flex:1, minWidth:0 }}>
+                      <span style={{ display:"block", fontSize:14.5, fontWeight:800, letterSpacing:"-0.02em", color:t.hi }}>Login sebagai Promotor</span>
+                      <span style={{ display:"block", fontSize:12, color:t.mid, marginTop:2 }}>Untuk tim promotor lapangan — masuk dengan akun Google</span>
+                    </span>
+                    <ChevronRight size={18} style={{ color:"#ED1C24", flexShrink:0 }} />
+                  </motion.button>
+                )}
+
+              </motion.div>
+            </motion.div>
+          )}
+        </AnimatePresence>
 
         <PwaInstallBanner dark={d} />
 

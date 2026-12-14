@@ -70,6 +70,53 @@ export const numOrZero = (v) => {
 // SELALU berarti pemisah ribuan, tidak pernah desimal.
 export const fmtIDR = (n) => { const v = numOrZero(n); return (v < 0 ? "-Rp " : "Rp ") + Math.abs(v).toLocaleString("id-ID", { maximumFractionDigits: 0 }); };
 export const fmtPct = (v) => (!Number.isFinite(v) || !v) ? "—" : `${v.toFixed(1).replace(".", ",")}%`;
+
+// BARU (bugfix laporan user 2026-12-10 - "kpi scorenya 1 persen ya
+// padahal data yang saya upload" nilainya mis. 0.9709886...): KPI Score
+// dulu ikut dipipa lewat `numOrZero` sama kayak kolom Rupiah lain di Bulk
+// Upload Data Provided (lihat PNL_DataProvidedBulkUpload.jsx) -
+// `numOrZero` MEMANG SENGAJA Math.round() ke integer (krn Rupiah di
+// sistem ini selalu bulat, tanpa sen - lihat komentar panjang di
+// definisinya), tapi KPI Score BUKAN Rupiah, dia persen dgn desimal
+// penting. Akibatnya nilai rasio asli dari Excel user (0.97, 1.03, 1.17,
+// dst - hasil hitungan aktual/target) digilas Math.round() jadi SEMUA
+// persis "1" sebelum sempat kelihatan di DB (dicek langsung - 34/34 baris
+// November 2026 semuanya literal kpi_score=1). `fmtPct` nampilin "1,0%"
+// itu CUMA gejala, bukan akar masalahnya - datanya sendiri sudah rusak
+// sejak titik upload.
+// Keputusan user (ditanya langsung): sistem HARUS bisa terima input
+// format RASIO (0.97 = capaian 97%), bukan user yg disuruh ubah file
+// Excel-nya. `pctOrZero` di bawah ini parser KHUSUS kolom persen - TIDAK
+// Math.round() ke integer (simpan 1 desimal), dan auto-deteksi rasio vs
+// persen: |value| <= 3 dianggap RASIO (dikali 100 dulu - KPI score bisa
+// capai >100% tapi scenario >300% praktis mustahil, jadi ambang 3 aman
+// buat bedain dari angka persen asli spt 79.2/87.5 yg sudah ada di DB
+// sejak Oktober 2026), selain itu dianggap SUDAH persen & dipakai apa
+// adanya.
+export const pctOrZero = (v) => {
+  let n;
+  if (typeof v === "number") {
+    n = Number.isFinite(v) ? v : 0;
+  } else {
+    let s = String(v ?? "").trim();
+    if (!s) return 0;
+    const neg = /^-/.test(s);
+    s = s.replace(/[^0-9.,]/g, "");
+    if (!s) return 0;
+    const lastComma = s.lastIndexOf(",");
+    let intStr, fracStr = "";
+    if (lastComma !== -1) {
+      intStr = s.slice(0, lastComma).replace(/[.,]/g, "");
+      fracStr = s.slice(lastComma + 1).replace(/[^0-9]/g, "");
+    } else {
+      intStr = s.replace(/\./g, "");
+    }
+    const parsed = Number(intStr + (fracStr ? "." + fracStr : ""));
+    n = Number.isFinite(parsed) ? (neg ? -Math.abs(parsed) : parsed) : 0;
+  }
+  if (Math.abs(n) > 0 && Math.abs(n) <= 3) n *= 100; // rasio (0.97) -> persen (97)
+  return Math.round(n * 10) / 10; // simpan 1 desimal, konsisten sama fmtPct
+};
 const toSep = (v) => { const s = String(v ?? "").replace(/\D/g, ""); return s === "" ? "" : s.replace(/\B(?=(\d{3})+(?!\d))/g, "."); };
 
 // Kunci konteks (partner+branch+tipe+bulan+tahun) - null kalau belum lengkap.

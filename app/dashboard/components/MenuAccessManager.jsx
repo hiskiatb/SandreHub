@@ -42,6 +42,10 @@ const ROLE_CATALOG = [
   { role: "region_sfm_north",        label: "Region SFM North" },
   { role: "region_sfm_central",      label: "Region SFM Central" },
   { role: "region_sfm_south",        label: "Region SFM South" },
+  // DTU Vanity Number — role admin SandraHub yang memakai modul DTU
+  { role: "admin_partner",           label: "Admin Partner (MDI)" },
+  { role: "admin_area",              label: "Admin Area" },
+  { role: "admin_circle",            label: "Admin Circle" },
 ];
 
 const MENU_CATALOG = [
@@ -51,13 +55,18 @@ const MENU_CATALOG = [
   { key: "payout-tracker", label: "Payout Tracker" },
   { key: "sdp-status",     label: "SDP Management" },
   { key: "mfts",           label: "Pemenuhan Manpower" },
+  { key: "dtu-vanity",     label: "DTU Vanity Number" },
 ];
 
 // Cermin logika akses dashboard — cuma tampilkan menu yang memang dimiliki role.
 const IOH  = new Set(["internal_ioh", "ioh_north_sumatera", "ioh_central_sumatera", "ioh_south_sumatera"]);
 const SFM  = new Set(["salesforce_mgmt_sumatera", "region_sfm_north", "region_sfm_central", "region_sfm_south"]);
 const SDPM = new Set(["cse_rse", "bsm", "pic_region"]);
+const DTU_ROLES = new Set(["admin_partner", "admin_area", "admin_circle"]);
 function roleHasMenu(role, key) {
+  // Role admin DTU hanya diatur untuk menu DTU di sini (menu lain mereka punya aturan sendiri).
+  if (DTU_ROLES.has(role)) return key === "dtu-vanity";
+  if (key === "dtu-vanity") return false;
   const isIOH = IOH.has(role), isSFM = SFM.has(role), isMPX = role === "admin_mc", isSDPM = SDPM.has(role);
   const canMonitor = isIOH || isMPX;
   const notSDP = !isSDPM;

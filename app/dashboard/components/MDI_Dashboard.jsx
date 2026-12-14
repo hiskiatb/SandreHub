@@ -55,7 +55,7 @@ import {
   Pause, PieChart as PieChartIcon, Play, TrendingDown, TrendingUp, Trophy, Users, Wallet,
 } from "lucide-react";
 import supabase from "../../../lib/supabase";
-import { FONT, GRAD, mk, numOrZero, fmtIDR, MONTHS_ID } from "./PNL_V2Shared";
+import { FONT, GRAD, mk, numOrZero, pctOrZero, fmtIDR, MONTHS_ID } from "./PNL_V2Shared";
 import { DATA_PROVIDED_ROWS, MARGIN_ROWS, summarizePendapatan } from "./PNL_FormPendapatanV2";
 import { summarizePengeluaran } from "./PNL_FormPengeluaranV2";
 import { hasRole } from "./DSE_ProdAR";
@@ -490,7 +490,11 @@ export default function MDI_Dashboard({ theme, profile, masterData }) {
           pnlByPartner[partner].push({
             branch: row.branch,
             margin: summarizePendapatan(row).totalMargin,
-            kpi: numOrZero(row.kpi_score),
+            // BUGFIX (lihat catatan panjang di pctOrZero, PNL_V2Shared.jsx):
+            // kpi_score BUKAN Rupiah - numOrZero disini ikut Math.round() ke
+            // integer pas dirata2in buat leaderboard KPI partner, ngebuang
+            // desimal KPI Score (mis. 97.1 kebaca 97). Pakai pctOrZero.
+            kpi: pctOrZero(row.kpi_score),
           });
 
           if (!incomeByPartner[partner]) incomeByPartner[partner] = { dataProvided: 0, luarTemplate: 0 };
