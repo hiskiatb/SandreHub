@@ -8116,6 +8116,7 @@ export default function DSE_ProdAR({ theme, profile, onBack, category = "dse", s
     // di-filter/sort/hide, konsisten sama Partner/Region/Area.
     const mcVal = r.mc ?? "";
     const e = entries[r.dse_code];
+    const qtySp = fRaw(e?.qty_sp);
     const nilaiSp = fRaw(e?.nilai_sp);
     const nilaiFwa = fRaw(e?.nilai_fwa);
     const nilaiVoucher = fRaw(e?.nilai_voucher);
@@ -8148,7 +8149,7 @@ export default function DSE_ProdAR({ theme, profile, onBack, category = "dse", s
     const sellinSaldo = sellinUploadRow ? fRaw(sellinUploadRow.sellin_saldo) : 0;
     const totalOsa = sellinUploadRow ? (sellinSp + sellinVou + sellinSaldo) : 0;
     const selisihSellin = sellinUploadRow ? (totalPenjualanExclFwa - totalOsa) : 0;
-    return { r, namaVal, statusVal, joinVal, partnerVal, regionVal, branchVal, mcVal, nilaiSp, nilaiFwa, nilaiVoucher, nilaiSaldo, totalPenjualan, ar, catatanAll, totalPiutangVal, totalDibayarVal, arStatusVal, jatuhTempoVal, arKeteranganVal, ageDaysVal, totalPenjualanExclFwa, sellinSp, sellinVou, sellinSaldo, totalOsa, selisihSellin };
+    return { r, namaVal, statusVal, joinVal, partnerVal, regionVal, branchVal, mcVal, qtySp, nilaiSp, nilaiFwa, nilaiVoucher, nilaiSaldo, totalPenjualan, ar, catatanAll, totalPiutangVal, totalDibayarVal, arStatusVal, jatuhTempoVal, arKeteranganVal, ageDaysVal, totalPenjualanExclFwa, sellinSp, sellinVou, sellinSaldo, totalOsa, selisihSellin };
   }), [dseList, identity, entries, prevAr, arItemsAgg, statusEvents, sellinUploadByDseCode, sellinUploadRosterAvailable, sellinAppAsOfByDseCode]);
 
   // Opsi checklist tiap kolom (distinct values dari enrichedDse saat ini).
@@ -8397,7 +8398,7 @@ export default function DSE_ProdAR({ theme, profile, onBack, category = "dse", s
         : lvl === "mc" ? (r.mc || emptyLabel)
         : (r.region || emptyLabel);
       groupOf[r.dse_code] = key;
-      if (!byGroup[key]) byGroup[key] = { key, label: key, totalActive: 0, totalVacant: 0, nilaiSp: 0, nilaiFwa: 0, nilaiVoucher: 0, nilaiSaldo: 0, uploadSp: 0, uploadVou: 0, uploadSaldo: 0, asOfSp: 0, asOfVoucher: 0, asOfSaldo: 0 };
+      if (!byGroup[key]) byGroup[key] = { key, label: key, totalActive: 0, totalVacant: 0, qtySp: 0, nilaiSp: 0, nilaiFwa: 0, nilaiVoucher: 0, nilaiSaldo: 0, uploadSp: 0, uploadVou: 0, uploadSaldo: 0, asOfSp: 0, asOfVoucher: 0, asOfSaldo: 0 };
       if (r.dse_status === "Active") byGroup[key].totalActive += 1;
       else if (r.dse_status === "Vacant") byGroup[key].totalVacant += 1;
     });
@@ -8405,11 +8406,14 @@ export default function DSE_ProdAR({ theme, profile, onBack, category = "dse", s
     const CHUNK = 500;
     const isRangeModeExport = periodMode === "bulan";
     const prodDates = isRangeModeExport ? sortedSelectedDates : [entryDate];
-    const prod = await fetchProdArPaged(codes, prodDates, "dse_code, tanggal, nilai_sp, nilai_fwa, nilai_voucher, nilai_saldo");
+    // Kolom "Qty SP" ditambahkan di export (permintaan user) — catatan sama
+    // spt di tempat lain: khusus November 2026 angka ini bisa 0 krn data
+    // historis belum pernah isi qty per-hari (lihat showNovQtyOverride).
+    const prod = await fetchProdArPaged(codes, prodDates, "dse_code, tanggal, qty_sp, nilai_sp, nilai_fwa, nilai_voucher, nilai_saldo");
     prod.forEach((p) => {
       const g = byGroup[groupOf[p.dse_code]];
       if (!g) return;
-      g.nilaiSp += fRaw(p.nilai_sp); g.nilaiFwa += fRaw(p.nilai_fwa); g.nilaiVoucher += fRaw(p.nilai_voucher); g.nilaiSaldo += fRaw(p.nilai_saldo);
+      g.qtySp += fRaw(p.qty_sp); g.nilaiSp += fRaw(p.nilai_sp); g.nilaiFwa += fRaw(p.nilai_fwa); g.nilaiVoucher += fRaw(p.nilai_voucher); g.nilaiSaldo += fRaw(p.nilai_saldo);
     });
     let anyUploadRow = false;
     let capturedAsOfUp = null;
@@ -8448,16 +8452,16 @@ export default function DSE_ProdAR({ theme, profile, onBack, category = "dse", s
   const fetchDseLevelForExport = async (includeCompare) => {
     const dses = await fetchAllPaged(() => supabase.from("mf_dse_database").select("dse_code, region, branch, mc, mdi, ds_name, dse_status").eq("is_revoked", false));
     const byCode = {};
-    (dses || []).forEach((r) => { byCode[r.dse_code] = { nilaiSp: 0, nilaiFwa: 0, nilaiVoucher: 0, nilaiSaldo: 0 }; });
+    (dses || []).forEach((r) => { byCode[r.dse_code] = { qtySp: 0, nilaiSp: 0, nilaiFwa: 0, nilaiVoucher: 0, nilaiSaldo: 0 }; });
     const codes = (dses || []).map((r) => r.dse_code);
     const CHUNK = 500;
     const isRangeModeExport = periodMode === "bulan";
     const prodDates = isRangeModeExport ? sortedSelectedDates : [entryDate];
-    const prod = await fetchProdArPaged(codes, prodDates, "dse_code, tanggal, nilai_sp, nilai_fwa, nilai_voucher, nilai_saldo");
+    const prod = await fetchProdArPaged(codes, prodDates, "dse_code, tanggal, qty_sp, nilai_sp, nilai_fwa, nilai_voucher, nilai_saldo");
     prod.forEach((p) => {
       const n = byCode[p.dse_code];
       if (!n) return;
-      n.nilaiSp += fRaw(p.nilai_sp); n.nilaiFwa += fRaw(p.nilai_fwa); n.nilaiVoucher += fRaw(p.nilai_voucher); n.nilaiSaldo += fRaw(p.nilai_saldo);
+      n.qtySp += fRaw(p.qty_sp); n.nilaiSp += fRaw(p.nilai_sp); n.nilaiFwa += fRaw(p.nilai_fwa); n.nilaiVoucher += fRaw(p.nilai_voucher); n.nilaiSaldo += fRaw(p.nilai_saldo);
     });
     let uploadByCode = {};
     const uploadPeriod = calViewMonth.slice(0, 7);
@@ -8498,7 +8502,7 @@ export default function DSE_ProdAR({ theme, profile, onBack, category = "dse", s
       const totalExclFwaAsOf = hasUpload && u ? (asOfSp + asOfVoucher + asOfSaldo) : null;
       return {
         dse_code: r.dse_code, partner: r.mdi || "", region: r.region || "", branch: r.branch || "", mc: r.mc || "", nama: r.ds_name || "", status: r.dse_status || "",
-        nilaiSp: n.nilaiSp, nilaiFwa: n.nilaiFwa, nilaiVoucher: n.nilaiVoucher, nilaiSaldo: n.nilaiSaldo, totalPenjualan,
+        qtySp: n.qtySp, nilaiSp: n.nilaiSp, nilaiFwa: n.nilaiFwa, nilaiVoucher: n.nilaiVoucher, nilaiSaldo: n.nilaiSaldo, totalPenjualan,
         hasUpload, uploadTotal,
         asOfSp, asOfVoucher, asOfSaldo,
         sellinSp: u ? fRaw(u.sellin_sp) : null, sellinVou: u ? fRaw(u.sellin_vou) : null, sellinSaldo: u ? fRaw(u.sellin_saldo) : null,
@@ -8999,8 +9003,8 @@ export default function DSE_ProdAR({ theme, profile, onBack, category = "dse", s
         // tabel "Bandingkan Data" di layar. includeCompare OFF -> 5
         // kolom original (SP/FWA/Voucher/Saldo/Total).
         const head = includeCompare
-          ? ["#", label, "DSE Active", "DSE Vacant", "Penjualan SP (Rp)", "Sell-in SP (Rp)", "Penjualan Voucher (Rp)", "Sell-in Voucher (Rp)", "Penjualan Saldo (Rp)", "Sell-in Saldo (Rp)", "Total Penjualan Excl FWA (Rp)", "Total Sell-in (Rp)", "Selisih (Rp)"]
-          : ["#", label, "DSE Active", "DSE Vacant", "Penjualan SP (Rp)", "Penjualan FWA (Rp)", "Penjualan Voucher (Rp)", "Penjualan Saldo (Rp)", "Total Penjualan (Rp)"];
+          ? ["#", label, "DSE Active", "DSE Vacant", "Penjualan SP (Rp)", "Sell-in SP (Rp)", "Penjualan Voucher (Rp)", "Sell-in Voucher (Rp)", "Penjualan Saldo (Rp)", "Sell-in Saldo (Rp)", "Total Penjualan Excl FWA (Rp)", "Total Sell-in (Rp)", "Selisih (Rp)", "Qty SP"]
+          : ["#", label, "DSE Active", "DSE Vacant", "Penjualan SP (Rp)", "Penjualan FWA (Rp)", "Penjualan Voucher (Rp)", "Penjualan Saldo (Rp)", "Total Penjualan (Rp)", "Qty SP"];
         const body = rows.map((r, i) => includeCompare ? [
           i + 1, r.label, r.totalActive, r.totalVacant,
           uploadAvailable ? r.asOfSp : r.nilaiSp, uploadAvailable ? r.uploadSp : "",
@@ -9009,19 +9013,21 @@ export default function DSE_ProdAR({ theme, profile, onBack, category = "dse", s
           uploadAvailable ? (r.asOfSp + r.asOfVoucher + r.asOfSaldo) : (r.nilaiSp + r.nilaiVoucher + r.nilaiSaldo),
           uploadAvailable ? (r.uploadSp + r.uploadVou + r.uploadSaldo) : "",
           uploadAvailable ? ((r.asOfSp + r.asOfVoucher + r.asOfSaldo) - (r.uploadSp + r.uploadVou + r.uploadSaldo)) : "",
+          r.qtySp,
         ] : [
           i + 1, r.label, r.totalActive, r.totalVacant,
           r.nilaiSp, r.nilaiFwa, r.nilaiVoucher, r.nilaiSaldo, r.nilaiSp + r.nilaiFwa + r.nilaiVoucher + r.nilaiSaldo,
+          r.qtySp,
         ]);
-        const ws = buildXlsxSheet(head, body, includeCompare ? [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] : [2, 3, 4, 5, 6, 7, 8]);
+        const ws = buildXlsxSheet(head, body, includeCompare ? [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13] : [2, 3, 4, 5, 6, 7, 8, 9]);
         XLSX.utils.book_append_sheet(wb, ws, sheet);
         exportStepIdx++;
       }
       setExportProgress({ active: true, label: "Memproses level DSE...", current: exportStepIdx, total: totalExportSteps });
       const dseRows = await fetchDseLevelForExport(includeCompare);
       const headDse = includeCompare
-        ? ["#", "Kode DSE", "Partner", "Region", "Area", "District", "Nama DSE", "Status", "Penjualan SP (Rp)", "Sell-in SP (Rp)", "Penjualan Voucher (Rp)", "Sell-in Voucher (Rp)", "Penjualan Saldo (Rp)", "Sell-in Saldo (Rp)", "Total Penjualan Excl FWA (Rp)", "Total Sell-in (Rp)", "Selisih (Rp)"]
-        : ["#", "Kode DSE", "Partner", "Region", "Area", "District", "Nama DSE", "Status", "Penjualan SP (Rp)", "Penjualan FWA (Rp)", "Penjualan Voucher (Rp)", "Penjualan Saldo (Rp)", "Total Penjualan (Rp)"];
+        ? ["#", "Kode DSE", "Partner", "Region", "Area", "District", "Nama DSE", "Status", "Penjualan SP (Rp)", "Sell-in SP (Rp)", "Penjualan Voucher (Rp)", "Sell-in Voucher (Rp)", "Penjualan Saldo (Rp)", "Sell-in Saldo (Rp)", "Total Penjualan Excl FWA (Rp)", "Total Sell-in (Rp)", "Selisih (Rp)", "Qty SP"]
+        : ["#", "Kode DSE", "Partner", "Region", "Area", "District", "Nama DSE", "Status", "Penjualan SP (Rp)", "Penjualan FWA (Rp)", "Penjualan Voucher (Rp)", "Penjualan Saldo (Rp)", "Total Penjualan (Rp)", "Qty SP"];
       const bodyDse = dseRows.map((x, i) => includeCompare ? [
         i + 1, x.dse_code, x.partner, x.region, x.branch, x.mc, x.nama, x.status,
         x.hasUpload ? (x.asOfSp ?? x.nilaiSp) : x.nilaiSp, x.hasUpload && x.sellinSp != null ? x.sellinSp : "",
@@ -9030,11 +9036,13 @@ export default function DSE_ProdAR({ theme, profile, onBack, category = "dse", s
         x.hasUpload ? (x.totalExclFwaAsOf ?? (x.nilaiSp + x.nilaiVoucher + x.nilaiSaldo)) : (x.nilaiSp + x.nilaiVoucher + x.nilaiSaldo),
         x.hasUpload ? (x.uploadTotal ?? "") : "",
         x.hasUpload ? (x.selisih ?? "") : "",
+        x.qtySp,
       ] : [
         i + 1, x.dse_code, x.partner, x.region, x.branch, x.mc, x.nama, x.status,
         x.nilaiSp, x.nilaiFwa, x.nilaiVoucher, x.nilaiSaldo, x.totalPenjualan,
+        x.qtySp,
       ]);
-      const wsDse = buildXlsxSheet(headDse, bodyDse, includeCompare ? [8, 9, 10, 11, 12, 13, 14, 15, 16] : [8, 9, 10, 11, 12]);
+      const wsDse = buildXlsxSheet(headDse, bodyDse, includeCompare ? [8, 9, 10, 11, 12, 13, 14, 15, 16, 17] : [8, 9, 10, 11, 12, 13]);
       XLSX.utils.book_append_sheet(wb, wsDse, "DSE");
       XLSX.writeFile(wb, `Lengkap_SemuaLevel_${periodeLabel}.xlsx`);
       setExportProgress({ active: false, label: "", current: 0, total: 0 });
@@ -9053,8 +9061,8 @@ export default function DSE_ProdAR({ theme, profile, onBack, category = "dse", s
       const periodeLabel = `${MONTH_NAMES[Number(calViewMonth.slice(5, 7)) - 1]}_${calViewMonth.slice(0, 4)}`;
       if (summaryGroupBy !== "dse") {
         const head = includeCompare
-          ? ["#", summaryGroupLabel, "DSE Active", "DSE Vacant", "Penjualan SP (Rp)", "Sell-in SP (Rp)", "Penjualan Voucher (Rp)", "Sell-in Voucher (Rp)", "Penjualan Saldo (Rp)", "Sell-in Saldo (Rp)", "Total Penjualan Excl FWA (Rp)", "Total Sell-in (Rp)", "Selisih (Rp)"]
-          : ["#", summaryGroupLabel, "DSE Active", "DSE Vacant", "Penjualan SP (Rp)", "Penjualan FWA (Rp)", "Penjualan Voucher (Rp)", "Penjualan Saldo (Rp)", "Total Penjualan (Rp)"];
+          ? ["#", summaryGroupLabel, "DSE Active", "DSE Vacant", "Penjualan SP (Rp)", "Sell-in SP (Rp)", "Penjualan Voucher (Rp)", "Sell-in Voucher (Rp)", "Penjualan Saldo (Rp)", "Sell-in Saldo (Rp)", "Total Penjualan Excl FWA (Rp)", "Total Sell-in (Rp)", "Selisih (Rp)", "Qty SP"]
+          : ["#", summaryGroupLabel, "DSE Active", "DSE Vacant", "Penjualan SP (Rp)", "Penjualan FWA (Rp)", "Penjualan Voucher (Rp)", "Penjualan Saldo (Rp)", "Total Penjualan (Rp)", "Qty SP"];
         const body = regionSummary.map((r, i) => includeCompare ? [
           i + 1, r.label, r.totalActive, r.totalVacant,
           sellinUploadAvailable ? r.asOfSp : r.nilaiSp, sellinUploadAvailable ? r.uploadSp : "",
@@ -9063,11 +9071,13 @@ export default function DSE_ProdAR({ theme, profile, onBack, category = "dse", s
           sellinUploadAvailable ? (r.asOfSp + r.asOfVoucher + r.asOfSaldo) : (r.nilaiSp + r.nilaiVoucher + r.nilaiSaldo),
           sellinUploadAvailable ? (r.uploadSp + r.uploadVou + r.uploadSaldo) : "",
           sellinUploadAvailable ? ((r.asOfSp + r.asOfVoucher + r.asOfSaldo) - (r.uploadSp + r.uploadVou + r.uploadSaldo)) : "",
+          r.qtySp,
         ] : [
           i + 1, r.label, r.totalActive, r.totalVacant,
           r.nilaiSp, r.nilaiFwa, r.nilaiVoucher, r.nilaiSaldo, r.nilaiSp + r.nilaiFwa + r.nilaiVoucher + r.nilaiSaldo,
+          r.qtySp,
         ]);
-        const ws = buildXlsxSheet(head, body, includeCompare ? [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] : [2, 3, 4, 5, 6, 7, 8]);
+        const ws = buildXlsxSheet(head, body, includeCompare ? [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13] : [2, 3, 4, 5, 6, 7, 8, 9]);
         const wb = XLSX.utils.book_new();
         XLSX.utils.book_append_sheet(wb, ws, summaryGroupLabel);
         XLSX.writeFile(wb, `Ringkasan_${summaryGroupLabel}_${periodeLabel}.xlsx`);
@@ -9122,14 +9132,15 @@ export default function DSE_ProdAR({ theme, profile, onBack, category = "dse", s
         // tabel "Bandingkan Data" di layar). showCompareDse OFF -> tetap
         // 5 kolom original.
         const head = showCompareDse
-          ? ["#", "Kode DSE", "Partner", "Region", "Area", "District", "Nama DSE", "Status", "Penjualan SP (Rp)", "Sell-in SP (Rp)", "Penjualan Voucher (Rp)", "Sell-in Voucher (Rp)", "Penjualan Saldo (Rp)", "Sell-in Saldo (Rp)", "Total Penjualan Excl FWA (Rp)", "Total Sell-in (Rp)", "Selisih (Rp)"]
-          : ["#", "Kode DSE", "Partner", "Region", "Area", "District", "Nama DSE", "Status", "Penjualan SP (Rp)", "Penjualan FWA (Rp)", "Penjualan Voucher (Rp)", "Penjualan Saldo (Rp)", "Total Penjualan (Rp)"];
+          ? ["#", "Kode DSE", "Partner", "Region", "Area", "District", "Nama DSE", "Status", "Penjualan SP (Rp)", "Sell-in SP (Rp)", "Penjualan Voucher (Rp)", "Sell-in Voucher (Rp)", "Penjualan Saldo (Rp)", "Sell-in Saldo (Rp)", "Total Penjualan Excl FWA (Rp)", "Total Sell-in (Rp)", "Selisih (Rp)", "Qty SP"]
+          : ["#", "Kode DSE", "Partner", "Region", "Area", "District", "Nama DSE", "Status", "Penjualan SP (Rp)", "Penjualan FWA (Rp)", "Penjualan Voucher (Rp)", "Penjualan Saldo (Rp)", "Total Penjualan (Rp)", "Qty SP"];
         const body = rows.map((x, i) => {
           const u = uploadByCode[x.r.dse_code];
           if (!showCompareDse) {
             return [
               i + 1, x.r.dse_code, x.partnerVal || "", x.regionVal || "", x.branchVal || "", x.mcVal || "", x.namaVal || "", x.statusVal || "",
               x.nilaiSp, x.nilaiFwa, x.nilaiVoucher, x.nilaiSaldo, x.totalPenjualan,
+              x.qtySp,
             ];
           }
           const uploadTotal = u ? (fRaw(u.sellin_sp) + fRaw(u.sellin_vou) + fRaw(u.sellin_saldo)) : null;
@@ -9148,9 +9159,10 @@ export default function DSE_ProdAR({ theme, profile, onBack, category = "dse", s
             hasUpload ? (totalExclFwaAsOf ?? (x.nilaiSp + x.nilaiVoucher + x.nilaiSaldo)) : (x.nilaiSp + x.nilaiVoucher + x.nilaiSaldo),
             hasUpload ? (uploadTotal ?? "") : "",
             hasUpload && u ? (totalExclFwaAsOf - uploadTotal) : "",
+            x.qtySp,
           ];
         });
-        const ws = buildXlsxSheet(head, body, showCompareDse ? [8, 9, 10, 11, 12, 13, 14, 15, 16] : [8, 9, 10, 11, 12]);
+        const ws = buildXlsxSheet(head, body, showCompareDse ? [8, 9, 10, 11, 12, 13, 14, 15, 16, 17] : [8, 9, 10, 11, 12, 13]);
         const wb = XLSX.utils.book_new();
         XLSX.utils.book_append_sheet(wb, ws, "DSE");
         XLSX.writeFile(wb, `Roster_DSE_${periodeLabel}.xlsx`);

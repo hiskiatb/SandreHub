@@ -670,6 +670,13 @@ export default function DashboardPage() {
   const [activeMonth,       setActiveMonth]      = useState(getCurrentMonth);
   const [activeYear,        setActiveYear]       = useState(getCurrentYear);
   const [formDirty,         setFormDirty]        = useState(false);
+  // BARU (permintaan user - "berarti dihilangkan saja khusus saat step
+  // 2"): Langkah 2 (SDM) di Form Pengeluaran ga pernah pakai filter Area
+  // global ini (punya filter Region/Area/Depo sendiri) - dilaporkan dari
+  // PNL_FormPengeluaranV2 lewat onStepChange, dipakai utk nyembunyiin
+  // filter Area di navbar atas khusus pas di Langkah itu, spy ga kesan
+  // keliru seolah2 ngaruh ke SDM.
+  const [pengeluaranStep,   setPengeluaranStep]  = useState(1);
   const [exitConfirm,       setExitConfirm]      = useState(false);
   const [pendingView,       setPendingView]      = useState(null);
   const [mobileOpen,        setMobileOpen]       = useState(false);
@@ -1256,9 +1263,31 @@ export default function DashboardPage() {
   // terkunci/difilter (iohLockedRegion/activeRegion) - dibenarkan dgn
   // mengutamakan cabang yg region-nya cocok dgn kuncian tsb, baru fallback
   // ke availableBranches[0] kalau tidak ada kuncian region sama sekali.
+  // UPDATE (permintaan user - "harus ada pilihan untuk semua area...
+  // lebih dari 6 area, pastikan ui nya tetap rapi"): dulu di tab
+  // Pendapatan V2/Pengeluaran V2, Area SELALU dipaksa ke-pilih salah satu
+  // (branch pertama yg cocok) begitu Partner dipilih - "Semua Area"
+  // (activeBranch kosong) TIDAK PERNAH bisa dipakai di 2 tab ini, beda
+  // dgn Summary V2 yg sudah boleh. Paksaan itu tadinya DIHAPUS total -
+  // tapi ternyata itu bikin PnlPickerPrompt (layar penuh "Partner ini
+  // punya beberapa area, pilih salah satu") nyangkut lagi begitu buka tab
+  // ini (krn canPnl butuh activeBranch terisi) - PERSIS masalah lama yg
+  // efek ini awalnya dibikin utk mengatasi (lihat komentar PNL_V2_FORM_VIEWS
+  // di atas). UPDATE LAGI (permintaan user - "langsung saja pilih salah
+  // satu area"): auto-pick Area dikembalikan, TAPI cuma jalan SEKALI per
+  // (tab, Partner) - begitu baru masuk tab ini / baru ganti Partner,
+  // Area pertama otomatis kepilih (ga nyangkut di PnlPickerPrompt lagi).
+  // Kalau user SESUDAH itu sengaja pilih "Semua Area" dari filter atas,
+  // auto-pick TIDAK menimpa lagi pilihan itu (pakai pnlV2AutoPickedRef
+  // sbg penanda "sudah pernah di-auto-pick utk kombinasi ini") - beda dgn
+  // versi dulu yg maksa ulang Branch tiap kali activeBranch kosong,
+  // walau kosongnya itu pilihan sengaja.
+  const pnlV2AutoPickedRef = useRef({ view: null, partner: null });
   useEffect(() => {
     if (!PNL_V2_FORM_VIEWS.has(view)) return;
     if (!activePartner) { if (filteredPartners.length > 0) setActivePartner(filteredPartners[0]); return; }
+    const already = pnlV2AutoPickedRef.current.view === view && pnlV2AutoPickedRef.current.partner === activePartner;
+    if (already) return;
     if (!activeBranch && availableBranches.length > 0) {
       const wantRegion = iohLockedRegion || (activeRegion !== "SUMATERA" ? activeRegion : null);
       const regionMatch = wantRegion
@@ -1266,6 +1295,7 @@ export default function DashboardPage() {
         : null;
       setActiveBranch(regionMatch?.branch_name || availableBranches[0]);
     }
+    if (activeBranch || availableBranches.length > 0) pnlV2AutoPickedRef.current = { view, partner: activePartner };
   }, [view, activePartner, activeBranch, filteredPartners, availableBranches, iohLockedRegion, activeRegion, masterData]);
 
   useEffect(() => {
@@ -1406,10 +1436,19 @@ export default function DashboardPage() {
                   {availableTypes.map(tp => <option key={tp} value={tp}>{tp}</option>)}
                 </FilterSelect>
               )}
-              <FilterSelect label={activePartner ? (view === "summary-v2" ? "Area (atau Semua Area)" : availableBranches.length > 1 ? "Area (pilih salah satu)" : "Area") : "Area (bisa pilih langsung)"}
+              {/* BARU (permintaan user - "berarti dihilangkan saja khusus
+                  saat step 2"): Langkah 2 (SDM) di Form Pengeluaran V2 ga
+                  pernah pakai filter Area GLOBAL ini sama sekali (py
+                  filter Region/Area/Depo sendiri, independen) - disembunyikan
+                  total khusus saat Langkah 2 aktif (dilaporkan lewat
+                  onStepChange/pengeluaranStep), spy ga kesan keliru
+                  seolah2 ngaruh ke SDM. Di step lain / view lain, perilaku
+                  SAMA PERSIS spt sebelumnya. */}
+              {!(view === "pengeluaran-v2" && pengeluaranStep === 2) && (
+              <FilterSelect label={activePartner ? (PNL_VIEWS_V2.has(view) ? "Area (atau Semua Area)" : availableBranches.length > 1 ? "Area (pilih salah satu)" : "Area") : "Area (bisa pilih langsung)"}
                 icon={<Store size={12} />} value={activePartner ? activeBranch : ""} onChange={handleBranchPickerChange}
                 t={t} d={d} disabled={!activePartner && branchPickerGroups.length === 0}>
-                {view === "summary-v2" && activePartner
+                {PNL_VIEWS_V2.has(view) && activePartner
                   ? <option value="">— Semua Area (akumulasi Partner ini) —</option>
                   : <option value="" disabled>Pilih Area</option>}
                 {activePartner
@@ -1430,7 +1469,8 @@ export default function DashboardPage() {
                       </optgroup>
                     ))}
               </FilterSelect>
-              {activePartner && ((!activeBranch && view !== "summary-v2") || (availableTypes.length > 1 && activeType === "ALL")) && (
+              )}
+              {activePartner && ((!activeBranch && !PNL_VIEWS_V2.has(view)) || (availableTypes.length > 1 && activeType === "ALL")) && (
                 <div style={{ padding: "8px 11px", borderRadius: 7, fontSize: 11, fontWeight: 500, background: t.yellowBg, border: `1px solid ${t.yellowBd}`, color: t.yellow, display: "flex", alignItems: "flex-start", gap: 7, lineHeight: 1.45 }}>
                   <AlertTriangle size={11} style={{ flexShrink: 0, marginTop: 1 }} />
                   <span>{availableTypes.length > 1 && activeType === "ALL" ? "Pilih tipe MPC/MP3 untuk melanjutkan." : "Pilih area untuk membuka laporan."}</span>
@@ -2675,6 +2715,7 @@ export default function DashboardPage() {
                                 activeContext={{ branch: activeBranch, month: activeMonth, year: activeYear, mpxName: activePartner, mpxType }}
                                 areaOptions={availableBranches}
                                 onAreaChange={isReadOnly ? undefined : setActiveBranch}
+                                onStepChange={setPengeluaranStep}
                                 periodControl={(
                                   <div style={{ display: "flex", alignItems: "center", border: `1px solid ${t.inputBd}`, borderRadius: 8, background: t.inputBg, height: 34, overflow: "hidden", flexShrink: 0 }}>
                                     <div style={{ display: "flex", alignItems: "center", borderRight: `1px solid ${t.inputBd}`, height: "100%", position: "relative" }}>

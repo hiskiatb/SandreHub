@@ -113,9 +113,49 @@ function mergeRows(rows) {
 // diabaikan total, konsisten sama apa yg Form Pengeluaran V2 baca (sumber
 // kebenarannya cuma pnl_pengeluaran_depo_v2 utk OPEX/SDM/CoM).
 const MC_LEVEL_ITEM_IDS = new Set(PENGELUARAN_CATALOG.filter((it) => it.step === "MARKETING COST").map((it) => it.id));
-function filterMcLevelOnly(vals) {
+// BUGFIX (laporan user - "review ... sesuai levelnya, ga hanya depo yang
+// di breakdown"): asumsi lama di atas ("satu2nya kategori yg masih di
+// level District skrg = MARKETING COST") TERNYATA SALAH juga - item SDM
+// SEKARANG levelnya bisa dipindah ke "mc" (District) per item (lihat
+// itemLevelMap/levelOfItem di PNL_FormPengeluaranV2.jsx, disimpan lewat
+// saveMcAll ke pengeluaran_mc_v2 juga). Kalau cuma MARKETING_COST yg
+// diloloskan, item SDM yg levelnya memang "mc" ikut ke-skip & nilainya
+// hilang dari Summary. Sekarang: loloskan juga key SDM, TAPI HANYA kalau
+// level ASLI item itu (saat ini) memang "mc" - supaya sisa key SDM lama
+// (dari sebelum fitur Depo ada, utk item yg levelnya skrg BUKAN "mc")
+// tetap diabaikan spt sebelumnya (mencegah double count yg jadi alasan
+// filter ini dibikin).
+const SDM_ITEM_IDS = new Set(PENGELUARAN_CATALOG.filter((it) => it.step === "SDM").map((it) => it.id));
+function filterMcLevelOnly(vals, levelOfItem) {
   const out = {};
-  Object.keys(vals || {}).forEach((id) => { if (MC_LEVEL_ITEM_IDS.has(id)) out[id] = vals[id]; });
+  Object.keys(vals || {}).forEach((id) => {
+    if (MC_LEVEL_ITEM_IDS.has(id)) { out[id] = vals[id]; return; }
+    if (SDM_ITEM_IDS.has(id) && levelOfItem && levelOfItem(id) === "mc") out[id] = vals[id];
+  });
+  return out;
+}
+// Simetris dgn filterMcLevelOnly di atas, utk baris pnl_pengeluaran_depo_v2:
+// OPEX & Cost of Money SELALU level Depo (fix, tidak bisa dipindah), item
+// SDM diloloskan HANYA kalau level ASLI-nya memang "depo" (default) - key
+// SDM lama sisa dari sebelum item itu dipindah ke level lain diabaikan.
+const OPEX_COM_ITEM_IDS = new Set(PENGELUARAN_CATALOG.filter((it) => it.step === "OPEX" || it.step === "COST OF MONEY").map((it) => it.id));
+function filterDepoLevelOnly(vals, levelOfItem) {
+  const out = {};
+  Object.keys(vals || {}).forEach((id) => {
+    if (OPEX_COM_ITEM_IDS.has(id)) { out[id] = vals[id]; return; }
+    if (SDM_ITEM_IDS.has(id) && levelOfItem && levelOfItem(id) === "depo") out[id] = vals[id];
+  });
+  return out;
+}
+// Area_v2/Region_v2/Partner_v2 CUMA pernah dipakai utk item SDM (tidak ada
+// OPEX/Marketing Cost/CoM di level ini) - sama spt filterDepoLevelOnly,
+// loloskan item HANYA kalau level ASLI-nya saat ini memang cocok dgn
+// tabel sumbernya, supaya key lama sisa pindah-level tidak ikut terbaca.
+function filterLevelOnly(vals, levelOfItem, lvl) {
+  const out = {};
+  Object.keys(vals || {}).forEach((id) => {
+    if (SDM_ITEM_IDS.has(id) && levelOfItem && levelOfItem(id) === lvl) out[id] = vals[id];
+  });
   return out;
 }
 
@@ -152,6 +192,34 @@ export default function PNL_SummaryV2({ theme, activeContext, partnerScope, canE
   // PNL_FormPengeluaranV2.jsx (loadMaster) supaya datanya konsisten.
   const partnerName = activeContext?.mpxName || "";
   const editable = !!canEdit;
+  // BARU (laporan user - "review ... sesuai levelnya, ga hanya depo yang
+  // di breakdown"): item SDM levelnya bisa beda-beda per item (Partner/
+  // Region/Area/District/Depo, lihat PNL_FormPengeluaranV2.jsx) - Summary
+  // ini butuh tahu level tiap item jg supaya breakdown expand-nya nunjuk
+  // ke sumber data yg BENAR (bukan dipukul rata "depo" semua spt
+  // sebelumnya, yg bikin item level Partner/Region/Area keliatan Rp 0 krn
+  // sumbernya emang ga pernah dibaca). Sama persis dgn loader di
+  // PNL_FormPengeluaranV2.jsx (global + override khusus partner ini).
+  const [itemLevelMap, setItemLevelMap] = useState({});
+  useEffect(() => {
+    if (!partnerName) { setItemLevelMap({}); return; }
+    let cancelled = false;
+    (async () => {
+      const [{ data: globalRows, error: eG }, { data: ovRows, error: eO }] = await Promise.all([
+        supabase.from("pnl_sdm_level_config").select("item_id, level").is("partner_name", null),
+        supabase.from("pnl_sdm_level_config").select("item_id, level").eq("partner_name", partnerName),
+      ]);
+      if (cancelled) return;
+      if (eG) console.error("[PNL_SummaryV2] gagal load pnl_sdm_level_config (global):", eG.message);
+      if (eO) console.error("[PNL_SummaryV2] gagal load pnl_sdm_level_config (override):", eO.message);
+      const map = {};
+      (globalRows || []).forEach((r) => { map[r.item_id] = r.level; });
+      (ovRows || []).forEach((r) => { map[r.item_id] = r.level; });
+      setItemLevelMap(map);
+    })();
+    return () => { cancelled = true; };
+  }, [partnerName]);
+  const levelOfItem = useCallback((id) => itemLevelMap[id] || "depo", [itemLevelMap]);
   const [mcList, setMcList] = useState([]);
   const [depos, setDepos] = useState([]);
   const [depoMcRows, setDepoMcRows] = useState([]);
@@ -217,29 +285,44 @@ export default function PNL_SummaryV2({ theme, activeContext, partnerScope, canE
   //  - pnl_pengeluaran_mc_v2 langsung per mc (Marketing Cost+CoM)
   //  - pnl_v2_depo/pnl_v2_depo_mc utk cari Depo yg mc-nya masuk scope,
   //    lalu pnl_pengeluaran_depo_v2 per depo_id (OPEX+SDM)
-  const [expLoaded, setExpLoaded] = useState({ key: null, data: {}, byDepo: {}, byMc: {} });
+  const [expLoaded, setExpLoaded] = useState({ key: null, data: {}, byDepo: {}, byMc: {}, byArea: {}, byRegion: {} });
   const expPeng = useMemo(() => (expLoaded.key === aggKey ? expLoaded.data : {}), [expLoaded, aggKey]);
   // BARU (permintaan user - "saya ingin disini ada depo dibawahnya juga...
-  // jadi rinciannya jelas"): rincian per Depo (utk item OPEX/SDM) dan per
-  // District/mc (utk item Marketing Cost/CoM) dari baris mentah sebelum
-  // digabung jadi 1 angka oleh mergeExpRows - dipakai expand per baris item
-  // di tabel Pengeluaran di bawah.
+  // jadi rinciannya jelas"): rincian per Depo (utk item OPEX/CoM/SDM level
+  // Depo) dan per District/mc (utk item Marketing Cost/SDM level District)
+  // dari baris mentah sebelum digabung jadi 1 angka oleh mergeExpRows -
+  // dipakai expand per baris item di tabel Pengeluaran di bawah.
+  // BUGFIX (laporan user - "review ... sesuai levelnya, ga hanya depo
+  // yang di breakdown"): tambah byArea & byRegion - sebelumnya item SDM
+  // level Area/Region/Partner TIDAK PERNAH dibaca sama sekali di Summary
+  // ini (cuma pnl_pengeluaran_depo_v2 & _mc_v2 yg di-query), jadi angkanya
+  // selalu Rp 0 walau sudah diisi di Form Pengeluaran. Partner-level tidak
+  // perlu map breakdown terpisah (cuma 1 angka per Partner, tidak ada yg
+  // perlu dirinci lagi).
   const expByDepo = useMemo(() => (expLoaded.key === aggKey ? expLoaded.byDepo : {}), [expLoaded, aggKey]);
   const expByMc = useMemo(() => (expLoaded.key === aggKey ? expLoaded.byMc : {}), [expLoaded, aggKey]);
+  const expByArea = useMemo(() => (expLoaded.key === aggKey ? expLoaded.byArea : {}), [expLoaded, aggKey]);
+  const expByRegion = useMemo(() => (expLoaded.key === aggKey ? expLoaded.byRegion : {}), [expLoaded, aggKey]);
 
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      let mcQuery = supabase.from("mf_dse_database").select("mdi, branch, mc")
+      let mcQuery = supabase.from("mf_dse_database").select("mdi, branch, region, mc")
         .eq("is_revoked", false).not("mc", "is", null);
       if (activeContext?.mpxName) mcQuery = mcQuery.eq("mdi", activeContext.mpxName);
       else if (partnerScope && partnerScope.length > 0) mcQuery = mcQuery.in("mdi", partnerScope);
       if (activeContext?.branch) mcQuery = mcQuery.eq("branch", activeContext.branch);
       const { data: mcRows, error: mcErr } = await mcQuery;
       if (cancelled) return;
-      if (mcErr) { console.error("[PNL_SummaryV2] gagal load scope mc:", mcErr.message); setExpLoaded({ key: aggKey, data: {} }); return; }
+      if (mcErr) { console.error("[PNL_SummaryV2] gagal load scope mc:", mcErr.message); setExpLoaded({ key: aggKey, data: {}, byDepo: {}, byMc: {}, byArea: {}, byRegion: {} }); return; }
       const mcList = [...new Set((mcRows || []).map((r) => r.mc).filter(Boolean))];
-      if (mcList.length === 0) { setExpLoaded({ key: aggKey, data: {} }); return; }
+      if (mcList.length === 0) { setExpLoaded({ key: aggKey, data: {}, byDepo: {}, byMc: {}, byArea: {}, byRegion: {} }); return; }
+      // Scope Area/Region yg relevan (utk query pnl_pengeluaran_area_v2 /
+      // _region_v2) - diturunkan dari baris mf_dse_database yg sama persis
+      // dipakai utk scope mc di atas, supaya konsisten dgn filter Area yg
+      // sedang aktif di halaman.
+      const branchesInScope = [...new Set((mcRows || []).map((r) => r.branch).filter(Boolean))];
+      const regionsInScope = [...new Set((mcRows || []).map((r) => r.region).filter(Boolean))];
 
       const month = toMonthInt(activeContext?.month), year = toYearInt(activeContext?.year);
       const partnerNames = activeContext?.mpxName ? [activeContext.mpxName] : (partnerScope || []);
@@ -256,13 +339,37 @@ export default function PNL_SummaryV2({ theme, activeContext, partnerScope, canE
       // atas) yg sedang dilihat, bukan cuma mengandalkan keunikan mc.
       let mcExpQuery = supabase.from("pnl_pengeluaran_mc_v2").select("mc, pengeluaran_data").in("mc", mcList).eq("month", month).eq("year", year);
       if (partnerNames.length > 0) mcExpQuery = mcExpQuery.in("partner_name", partnerNames);
-      const [mcExpRes, depoRes] = await Promise.all([
+      // BUGFIX (laporan user - "review ... sesuai levelnya, ga hanya depo
+      // yang di breakdown"): item SDM level Area/Region/Partner sebelumnya
+      // TIDAK PERNAH ditarik di sini - cuma pengeluaran_mc_v2 & _depo_v2 -
+      // jadi nilainya selalu hilang/Rp 0 di Summary walau sudah diisi
+      // benar di Form Pengeluaran (lihat saveAreaAll/saveRegionAll/
+      // savePartner di PNL_FormPengeluaranV2.jsx). Tambah 3 query ini,
+      // selaras scope (partner + branch/region yg sedang difilter).
+      let areaExpQuery = supabase.from("pnl_pengeluaran_area_v2").select("branch, pengeluaran_data").eq("month", month).eq("year", year);
+      if (partnerNames.length > 0) areaExpQuery = areaExpQuery.in("partner_name", partnerNames);
+      if (branchesInScope.length > 0) areaExpQuery = areaExpQuery.in("branch", branchesInScope);
+      let regionExpQuery = supabase.from("pnl_pengeluaran_region_v2").select("region, pengeluaran_data").eq("month", month).eq("year", year);
+      if (partnerNames.length > 0) regionExpQuery = regionExpQuery.in("partner_name", partnerNames);
+      if (regionsInScope.length > 0) regionExpQuery = regionExpQuery.in("region", regionsInScope);
+      // Partner-level TIDAK di-scope ke branch/region (by design: SDM level
+      // Partner berlaku utk SELURUH Partner, sama spt sdmValuesMerged di
+      // Form Pengeluaran) - hanya di-scope ke partner_name.
+      let partnerExpQuery = supabase.from("pnl_pengeluaran_partner_v2").select("partner_name, pengeluaran_data").eq("month", month).eq("year", year);
+      if (partnerNames.length > 0) partnerExpQuery = partnerExpQuery.in("partner_name", partnerNames);
+      const [mcExpRes, depoRes, areaExpRes, regionExpRes, partnerExpRes] = await Promise.all([
         mcExpQuery,
         depoQuery,
+        areaExpQuery,
+        regionExpQuery,
+        partnerExpQuery,
       ]);
       if (cancelled) return;
       if (mcExpRes.error) console.error("[PNL_SummaryV2] gagal load pengeluaran_mc_v2:", mcExpRes.error.message);
       if (depoRes.error) console.error("[PNL_SummaryV2] gagal load pnl_v2_depo:", depoRes.error.message);
+      if (areaExpRes.error) console.error("[PNL_SummaryV2] gagal load pengeluaran_area_v2:", areaExpRes.error.message);
+      if (regionExpRes.error) console.error("[PNL_SummaryV2] gagal load pengeluaran_region_v2:", regionExpRes.error.message);
+      if (partnerExpRes.error) console.error("[PNL_SummaryV2] gagal load pengeluaran_partner_v2:", partnerExpRes.error.message);
 
       const depoIds = (depoRes.data || []).map((d) => d.id);
       let depoExpRows = [];
@@ -276,7 +383,7 @@ export default function PNL_SummaryV2({ theme, activeContext, partnerScope, canE
           const { data: dExp, error: dExpErr } = await supabase.from("pnl_pengeluaran_depo_v2").select("depo_id, pengeluaran_data").in("depo_id", matchedDepoIds).eq("month", month).eq("year", year);
           if (cancelled) return;
           if (dExpErr) console.error("[PNL_SummaryV2] gagal load pengeluaran_depo_v2:", dExpErr.message);
-          depoExpRows = dExp || [];
+          depoExpRows = (dExp || []).map((r) => ({ ...r, pengeluaran_data: filterDepoLevelOnly(r.pengeluaran_data, levelOfItem) }));
         }
       }
       if (cancelled) return;
@@ -293,7 +400,7 @@ export default function PNL_SummaryV2({ theme, activeContext, partnerScope, canE
         });
       });
       const byMc = {};
-      const mcExpRowsFiltered = (mcExpRes.data || []).map((r) => ({ ...r, pengeluaran_data: filterMcLevelOnly(r.pengeluaran_data) }));
+      const mcExpRowsFiltered = (mcExpRes.data || []).map((r) => ({ ...r, pengeluaran_data: filterMcLevelOnly(r.pengeluaran_data, levelOfItem) }));
       mcExpRowsFiltered.forEach((r) => {
         const label = r.mc || "(District tidak dikenal)";
         const vals = r.pengeluaran_data || {};
@@ -304,11 +411,40 @@ export default function PNL_SummaryV2({ theme, activeContext, partnerScope, canE
           byMc[id][label] = (byMc[id][label] || 0) + amt;
         });
       });
-      setExpLoaded({ key: aggKey, data: mergeExpRows([...mcExpRowsFiltered, ...depoExpRows]), byDepo, byMc });
+      const areaExpRows = (areaExpRes.data || []).map((r) => ({ ...r, pengeluaran_data: filterLevelOnly(r.pengeluaran_data, levelOfItem, "area") }));
+      const byArea = {};
+      areaExpRows.forEach((r) => {
+        const label = r.branch || "(Area tidak dikenal)";
+        const vals = r.pengeluaran_data || {};
+        Object.keys(vals).forEach((id) => {
+          const amt = numOrZero(vals[id]?.total);
+          if (!amt) return;
+          (byArea[id] ||= {});
+          byArea[id][label] = (byArea[id][label] || 0) + amt;
+        });
+      });
+      const regionExpRows = (regionExpRes.data || []).map((r) => ({ ...r, pengeluaran_data: filterLevelOnly(r.pengeluaran_data, levelOfItem, "region") }));
+      const byRegion = {};
+      regionExpRows.forEach((r) => {
+        const label = r.region || "(Region tidak dikenal)";
+        const vals = r.pengeluaran_data || {};
+        Object.keys(vals).forEach((id) => {
+          const amt = numOrZero(vals[id]?.total);
+          if (!amt) return;
+          (byRegion[id] ||= {});
+          byRegion[id][label] = (byRegion[id][label] || 0) + amt;
+        });
+      });
+      const partnerExpRows = (partnerExpRes.data || []).map((r) => ({ ...r, pengeluaran_data: filterLevelOnly(r.pengeluaran_data, levelOfItem, "partner") }));
+      setExpLoaded({
+        key: aggKey,
+        data: mergeExpRows([...mcExpRowsFiltered, ...depoExpRows, ...areaExpRows, ...regionExpRows, ...partnerExpRows]),
+        byDepo, byMc, byArea, byRegion,
+      });
     })();
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [aggKey]);
+  }, [aggKey, levelOfItem]);
 
   const inc = useMemo(() => summarizePendapatan(row), [row]);
   const exp = useMemo(() => summarizePengeluaran(expPeng), [expPeng]);
@@ -319,21 +455,46 @@ export default function PNL_SummaryV2({ theme, activeContext, partnerScope, canE
   const [expandedIds, setExpandedIds] = useState(() => new Set());
   const toggleExpand = (id) => setExpandedIds((prev) => { const n = new Set(prev); if (n.has(id)) n.delete(id); else n.add(id); return n; });
   // BARU (permintaan user - "saya ingin disini ada depo dibawahnya juga...
-  // jadi rinciannya jelas jika ingin ditampilkan semuanya"): item OPEX/SDM
+  // jadi rinciannya jelas jika ingin ditampilkan semuanya"): item OPEX/CoM
   // dirinci per Depo (sumbernya pnl_pengeluaran_depo_v2), item Marketing
-  // Cost/Cost of Money dirinci per District (sumbernya pnl_pengeluaran_
-  // mc_v2) - expand per baris, cuma muncul tombolnya kalau memang ada >1
-  // sumber yg nyumbang (1 sumber saja percuma di-expand, angkanya sama).
+  // Cost dirinci per District (sumbernya pnl_pengeluaran_mc_v2) - expand
+  // per baris, cuma muncul tombolnya kalau memang ada >1 sumber yg
+  // nyumbang (1 sumber saja percuma di-expand, angkanya sama).
+  // BUGFIX (laporan user - "review ... sesuai levelnya, ga hanya depo
+  // yang di breakdown"): OPEX & Marketing Cost levelnya TETAP (selalu
+  // Depo / District, tidak bisa dipindah), tapi item SDM levelnya BISA
+  // beda2 per item (lihat itemLevelMap/levelOfItem) - sebelumnya source
+  // breakdown-nya dipukul rata "depo" utk SEMUA item SDM, padahal
+  // datanya bisa aja sebenarnya ada di tabel Area/Region/Partner. Sekarang
+  // `source` BOLEH "auto" (artinya: pakai level ASLI item itu via
+  // levelOfItem) - dipakai khusus utk baris2 SDM; OPEX/Marketing Cost
+  // tetap pakai source tetap spt sebelumnya krn levelnya memang fix.
+  const SOURCE_MAP = { depo: expByDepo, mc: expByMc, area: expByArea, region: expByRegion };
+  const SOURCE_TITLE = { depo: "Depo", mc: "District", area: "Area", region: "Region" };
+  // BARU (permintaan user - "sebutkan level-levelnya (Partner Level)"):
+  // tiap baris item SDM sekarang dikasih label level-nya langsung (Partner
+  // Level/Region Level/Area Level/District Level/Depo Level) - supaya
+  // kelihatan jelas KENAPA suatu item Rp 0/tidak ada tombol expand (mis.
+  // "Remunerasi General Manager" level Partner, wajar tidak ada rincian
+  // per Depo krn memang cuma 1 angka utk seluruh Partner), bukan dikira
+  // data hilang/salah baca.
+  const LEVEL_LABEL = { partner: "Partner Level", region: "Region Level", area: "Area Level", mc: "District Level", depo: "Depo Level" };
   const renderItemRow = (it, indent, source) => {
-    const map = (source === "depo" ? expByDepo : expByMc)[it.id];
+    const lvl = source === "auto" ? levelOfItem(it.id) : source;
+    // Level "partner" = 1 angka tunggal utk seluruh Partner, tidak ada
+    // apa2 lagi di bawahnya utk dirinci.
+    const map = lvl === "partner" ? null : SOURCE_MAP[lvl]?.[it.id];
     const entries = map ? Object.entries(map).sort((a, b) => a[0].localeCompare(b[0])) : [];
     const expanded = expandedIds.has(it.id);
+    const rowLabel = source === "auto" ? (
+      <>{it.item} <span style={{ fontSize: 9.5, fontWeight: 700, color: t.lo, textTransform: "uppercase", letterSpacing: "0.04em" }}>({LEVEL_LABEL[lvl] || lvl})</span></>
+    ) : it.item;
     return (
       <Fragment key={it.id}>
-        <TR label={it.item} amount={itemTotal(it.id)} base={base} indent={indent} t={t}
+        <TR label={rowLabel} amount={itemTotal(it.id)} base={base} indent={indent} t={t}
           onToggle={entries.length > 1 ? () => toggleExpand(it.id) : undefined} expanded={expanded} />
         {expanded && entries.map(([label, amt]) => (
-          <TR key={`${it.id}__${label}`} label={`${source === "depo" ? "Depo" : "District"}: ${label}`} amount={amt} base={base} indent={indent + 1} t={t} muted />
+          <TR key={`${it.id}__${label}`} label={`${SOURCE_TITLE[lvl] || lvl}: ${label}`} amount={amt} base={base} indent={indent + 1} t={t} muted />
         ))}
       </Fragment>
     );
@@ -458,13 +619,13 @@ export default function PNL_SummaryV2({ theme, activeContext, partnerScope, canE
                   {stepItems("OPEX").map((it) => renderItemRow(it, 1, "depo"))}
                   <TR label="Total SDM" amount={exp.totalSdm} base={base} kind="sub" t={t} />
                   <TR label="HR Cost Sales" amount={exp.totalSdmSales} base={base} kind="sub" indent={1} t={t} />
-                  {stepItems("SDM", "sales").map((it) => renderItemRow(it, 2, "depo"))}
+                  {stepItems("SDM", "sales").map((it) => renderItemRow(it, 2, "auto"))}
                   <TR label="HR Cost Non Sales" amount={exp.totalSdmNonSales} base={base} kind="sub" indent={1} t={t} />
-                  {stepItems("SDM", "non_sales").map((it) => renderItemRow(it, 2, "depo"))}
+                  {stepItems("SDM", "non_sales").map((it) => renderItemRow(it, 2, "auto"))}
                   <TR label="Total Marketing Cost" amount={exp.totalMarketing} base={base} kind="sub" t={t} />
                   {stepItems("MARKETING COST").map((it) => renderItemRow(it, 1, "mc"))}
                   <TR label="Total Cost of Money" amount={exp.totalCostOfMoney} base={base} kind="sub" t={t} />
-                  {stepItems("COST OF MONEY").map((it) => renderItemRow(it, 1, "mc"))}
+                  {stepItems("COST OF MONEY").map((it) => renderItemRow(it, 1, "depo"))}
                   <TR label="Total Pengeluaran" amount={exp.grandTotal} base={base} kind="total" t={t} />
                 </tbody>
               </table>

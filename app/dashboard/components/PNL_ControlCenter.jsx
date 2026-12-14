@@ -194,8 +194,12 @@ function countFilledV2Pendapatan(item) {
 function countFilledV2Pengeluaran(item) {
   let filled = 0;
   const total = PENGELUARAN_CATALOG.length;
+  // BUGFIX (laporan user - "status baru income saja yg ter isi"): selain
+  // kolom lama `pengeluaran_data` (beku sejak fitur Depo), ikut hitung jg
+  // item yg sudah ada isinya di 5 tabel baru (Depo/MC/Area/Region/Partner
+  // v2) - lihat `_pengFilledItemIds` yg disiapkan di useEffect loader.
   PENGELUARAN_CATALOG.forEach((it) => {
-    if ((Number(item?.pengeluaran_data?.[it.id]?.total) || 0) !== 0) filled += 1;
+    if ((Number(item?.pengeluaran_data?.[it.id]?.total) || 0) !== 0 || item?._pengFilledItemIds?.has(it.id)) filled += 1;
   });
   return { filled, total };
 }
@@ -814,14 +818,79 @@ export default function PNLControlCenter({
         .from("pnl_reports")
         .select(`partner_name,branch,mpc_mp3,month,year,is_finalized,validation_notes,finalized_at,updated_at,grand_total_revenue,realtime_margin,back_margin,sla_fee,special_program,rewards_champions,revenue_data,expense_data,${REVENUE_COLS.join(",")},${EXPENSE_COLS.join(",")}`)
         .eq("year", Number(activeYear));
+      // BUGFIX (laporan user via WhatsApp - "status baru income saja yg ter
+      // isi" padahal Sec Expense/Pengeluaran-nya sudah diisi): sejak fitur
+      // Depo dibikin, Form Pengeluaran V2 TIDAK PERNAH lagi nulis ke kolom
+      // `pnl_reports_v2.pengeluaran_data` (kolom itu BEKU/frozen, lihat
+      // komentar sama di PNL_SummaryV2.jsx) - datanya sekarang tersebar di
+      // 5 tabel baru per level (Depo/District/Area/Region/Partner). Status
+      // "_pengFilled" di atas cuma baca kolom beku itu, jadi SELALU 0 utk
+      // semua data yg diisi lewat Form Pengeluaran yg sekarang (walau
+      // sudah diisi beneran) - persis gejala yg dilaporkan. Fix: tarik jg
+      // dari 5 tabel baru itu, tandai (partner|branch|month) mana saja yg
+      // SUNGGUHAN sudah ada isinya, gabung (OR) dgn cek kolom lama (biar
+      // data lama yg masih nyangkut di kolom beku ttp kehitung).
+      // `pengFilledItemIds`: key (partner|branch|month|year) -> Set item id
+      // yg SUNGGUHAN sudah ada isinya di 5 tabel baru - dipakai bukan cuma
+      // utk status ya/tidak, tapi jg biar persentase "X/40 kolom" di
+      // tooltip ikut akurat (bukan cuma indikator hijau doang tapi
+      // persennya masih 0%, yg bisa bikin bingung lagi).
+      const pengFilledItemIds = new Map();
+      if (isV2) {
+        const year = Number(activeYear);
+        const [{ data: depoRows }, { data: depoMcRows }, { data: dseRows }, { data: mcExp }, { data: depoExp }, { data: areaExp }, { data: regionExp }, { data: partnerExp }] = await Promise.all([
+          supabase.from("pnl_v2_depo").select("id, partner_name").eq("active", true),
+          supabase.from("pnl_v2_depo_mc").select("depo_id, mc"),
+          supabase.from("mf_dse_database").select("mc, branch").eq("is_revoked", false).not("mc", "is", null),
+          supabase.from("pnl_pengeluaran_mc_v2").select("partner_name, mc, month, year, pengeluaran_data").eq("year", year),
+          supabase.from("pnl_pengeluaran_depo_v2").select("depo_id, month, year, pengeluaran_data").eq("year", year),
+          supabase.from("pnl_pengeluaran_area_v2").select("partner_name, branch, month, year, pengeluaran_data").eq("year", year),
+          supabase.from("pnl_pengeluaran_region_v2").select("partner_name, region, month, year, pengeluaran_data").eq("year", year),
+          supabase.from("pnl_pengeluaran_partner_v2").select("partner_name, month, year, pengeluaran_data").eq("year", year),
+        ]);
+        const filledIdsOf = (vals) => Object.keys(vals || {}).filter((id) => Number(vals[id]?.total) > 0 || Number(vals[id]?.qty) > 0);
+        const mcToBranch = {};
+        (dseRows || []).forEach((r) => { if (!mcToBranch[r.mc]) mcToBranch[r.mc] = r.branch; });
+        const depoToPartner = Object.fromEntries((depoRows || []).map((d) => [d.id, d.partner_name]));
+        const depoToBranch = {};
+        (depoMcRows || []).forEach((r) => { if (!depoToBranch[r.depo_id] && mcToBranch[r.mc]) depoToBranch[r.depo_id] = mcToBranch[r.mc]; });
+        const branchesOf = {}; // `${partner}|${region}` -> Set branch, dari masterData
+        const allBranchesOf = {}; // partner -> Set branch
+        (masterData || []).forEach((m) => {
+          if (!m?.partner_name || !m?.branch_name) return;
+          const rk = `${m.partner_name}|${m.region || ""}`;
+          (branchesOf[rk] ||= new Set()).add(m.branch_name);
+          (allBranchesOf[m.partner_name] ||= new Set()).add(m.branch_name);
+        });
+        const mark = (partner, branch, month, year2, ids) => {
+          if (!partner || !branch || ids.length === 0) return;
+          const key = `${partner}|${branch}|${MONTHS[Number(month) - 1]}|${year2}`;
+          const set = pengFilledItemIds.get(key) || new Set();
+          ids.forEach((id) => set.add(id));
+          pengFilledItemIds.set(key, set);
+        };
+        (mcExp || []).forEach((r) => mark(r.partner_name, mcToBranch[r.mc], r.month, r.year, filledIdsOf(r.pengeluaran_data)));
+        (depoExp || []).forEach((r) => mark(depoToPartner[r.depo_id], depoToBranch[r.depo_id], r.month, r.year, filledIdsOf(r.pengeluaran_data)));
+        (areaExp || []).forEach((r) => mark(r.partner_name, r.branch, r.month, r.year, filledIdsOf(r.pengeluaran_data)));
+        (regionExp || []).forEach((r) => {
+          const ids = filledIdsOf(r.pengeluaran_data);
+          (branchesOf[`${r.partner_name}|${r.region}`] || []).forEach((b) => mark(r.partner_name, b, r.month, r.year, ids));
+        });
+        (partnerExp || []).forEach((r) => {
+          const ids = filledIdsOf(r.pengeluaran_data);
+          (allBranchesOf[r.partner_name] || []).forEach((b) => mark(r.partner_name, b, r.month, r.year, ids));
+        });
+      }
       // V2: bulan disimpan sbg angka (11) -> samakan ke nama bulan ("November")
       // spt V1, dan hitung apakah tiap form sudah diisi.
       const data = (isV2 && rawData) ? rawData.map(r => {
         const inc = summarizePendapatan(r), exp = summarizePengeluaran(r.pengeluaran_data);
         const hasQty = Object.values(r.pengeluaran_data || {}).some(v => Number(v?.qty) > 0);
-        return { ...r, month: MONTHS[Number(r.month) - 1],
+        const monthName = MONTHS[Number(r.month) - 1];
+        const newIds = pengFilledItemIds.get(`${r.partner_name}|${r.branch}|${monthName}|${r.year}`);
+        return { ...r, month: monthName, _pengFilledItemIds: newIds,
           _pendFilled: (inc.totalMargin + inc.luarTemplate) !== 0,
-          _pengFilled: exp.grandTotal !== 0 || hasQty };
+          _pengFilled: exp.grandTotal !== 0 || hasQty || !!(newIds && newIds.size > 0) };
       }) : rawData;
       if (!error && data) {
         const map = {};

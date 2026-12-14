@@ -628,7 +628,7 @@ function ScopeSelector({ label, value, onChange, options, t, extra, compact }) {
 }
 
 
-export default function PNL_FormPengeluaranV2({ theme, profile, activeContext, canEdit, setIsFormDirty, readOnly, areaOptions, onAreaChange, periodControl }) {
+export default function PNL_FormPengeluaranV2({ theme, profile, activeContext, canEdit, setIsFormDirty, readOnly, areaOptions, onAreaChange, periodControl, onStepChange }) {
   const d = theme === "dark";
   const t = useMemo(() => mk(d), [d]);
   const editable = !!canEdit && !readOnly;
@@ -643,6 +643,14 @@ export default function PNL_FormPengeluaranV2({ theme, profile, activeContext, c
   const periodReady = !!(partnerName && monthInt && yearInt);
 
   const [step, setStep] = useState(1);
+  // BARU (permintaan user - "berarti dihilangkan saja khusus saat step
+  // 2"): Langkah 2 (SDM) ga pernah pakai filter Area GLOBAL (punya filter
+  // Region/Area/Depo sendiri, lihat StepHeroDepo di step 2 di bawah) -
+  // laporkan step yg lagi aktif ke parent (page.jsx) lewat callback ini,
+  // spy filter Area di navbar atas BISA disembunyikan khusus pas di
+  // Langkah 2 (mencegah kesan keliru seolah2 filter itu berlaku jg utk
+  // SDM, padahal tidak ngaruh sama sekali).
+  useEffect(() => { onStepChange?.(step); }, [step, onStepChange]);
   const [saving, setSaving] = useState(false);
   const [savedPopup, setSavedPopup] = useState(false); // permintaan user - popup animasi tiap kali Simpan berhasil
 
@@ -774,13 +782,38 @@ export default function PNL_FormPengeluaranV2({ theme, profile, activeContext, c
     });
     return m;
   }, [depoMcRows, mcList]);
+  // BUGFIX (permintaan user - "harus ada pilihan untuk semua area...
+  // pastikan logic-logic ini sangat sangat tepat, jangan ada kesalahan
+  // pembacaan"): sebelumnya saat contextBranch KOSONG (mode "Semua Area"
+  // - activeBranch="" dari filter atas), kondisi `area === contextBranch`
+  // jadi `area === ""` yg SELALU FALSE utk Depo yg Area-nya sudah
+  // terisi (cuma Depo yg BELUM py District sama sekali yg lolos via
+  // `!area`) - akibatnya mode "Semua Area" yg seharusnya menampilkan
+  // SEMUA Depo malah menampilkan HAMPIR TIDAK ADA Depo sama sekali. Fix:
+  // kalau contextBranch kosong, jangan filter area sama sekali (lolos
+  // semua Depo apapun Area-nya) - persis spt summary-v2 yg sudah benar.
   const depos = useMemo(
     () => deposAll.filter((dp) => {
+      if (!contextBranch) return true;
       const area = depoAreaOf[dp.id];
       return !area || area === contextBranch;
     }),
     [deposAll, depoAreaOf, contextBranch],
   );
+  // BARU: kelompokkan Depo per Area - dipakai di Langkah 1 (OPEX/Cost of
+  // Money) & Langkah 4 (Review) spy tabel/rincian tetap RAPI walau sedang
+  // mode "Semua Area" & Partner itu py banyak Area (6+). Saat 1 Area
+  // spesifik sudah dipilih, cukup 1 grup (area itu sendiri) - tampilannya
+  // SAMA PERSIS spt sebelumnya, tidak ada perubahan visual.
+  const depoGroupsByArea = useMemo(() => {
+    if (contextBranch) return [{ area: contextBranch, depos }];
+    const byArea = {};
+    depos.forEach((dp) => {
+      const a = depoAreaOf[dp.id] || "(Depo belum ada District)";
+      (byArea[a] ||= []).push(dp);
+    });
+    return Object.keys(byArea).sort((a, b) => a.localeCompare(b)).map((a) => ({ area: a, depos: byArea[a] }));
+  }, [depos, depoAreaOf, contextBranch]);
 
   // BARU: Region diturunkan otomatis dari Area yg lagi aktif (1 Area
   // pasti ikut 1 Region) - dipakai utk item SDM level Region (GM).
@@ -1054,6 +1087,43 @@ export default function PNL_FormPengeluaranV2({ theme, profile, activeContext, c
     });
     return { totalOpex, totalCostOfMoney };
   }, [depos, depoAllValues]);
+  // BARU (permintaan user - Langkah 4/Review tetap di level Area, dgn
+  // breakdown OPEX per Depo): total Marketing Cost dijumlahkan dari
+  // SEMUA District (MC) di SEMUA Depo milik Area yg aktif, bukan cuma
+  // District yg sedang dipilih.
+  const areaMcSummary = useMemo(() => {
+    let totalMarketing = 0;
+    const mktItems = itemsOf("MARKETING COST");
+    const seen = new Set();
+    depos.forEach((dp) => {
+      (mcCodesByDepoId[dp.id] || []).forEach((mc) => {
+        if (seen.has(mc)) return;
+        seen.add(mc);
+        const v = mcAllValues[mc] || {};
+        mktItems.forEach((it) => { totalMarketing += numOrZero(v[it.id]?.total); });
+      });
+    });
+    return { totalMarketing };
+  }, [depos, mcCodesByDepoId, mcAllValues]);
+  // BARU: breakdown OPEX & Cost of Money per Depo, utk ditampilkan di
+  // Langkah 4/Review supaya kelihatan kontribusi tiap Depo thd total Area
+  // (permintaan user - "ada breakdownnya opexnya ini dari depo mana saja").
+  // BARU: dikelompokkan per Area (bukan 1 list Depo rata) - dipakai di
+  // Review Langkah 4 spy rincian tetap rapi walau mode "Semua Area" &
+  // Partner-nya py 6+ Area (permintaan user).
+  const depoOpexBreakdownByArea = useMemo(() => {
+    const opexItems = itemsOf("OPEX"), comItems = itemsOf("COST OF MONEY");
+    return depoGroupsByArea.map((g) => ({
+      area: g.area,
+      rows: g.depos.map((dp) => {
+        const v = depoAllValues[dp.id] || {};
+        let opex = 0, cost = 0;
+        opexItems.forEach((it) => { opex += numOrZero(v[it.id]?.total); });
+        comItems.forEach((it) => { cost += numOrZero(v[it.id]?.total); });
+        return { id: dp.id, name: dp.depo_name, opex, cost, total: opex + cost };
+      }),
+    }));
+  }, [depoGroupsByArea, depoAllValues]);
   const depoMcSummary = useMemo(() => {
     let totalMarketing = 0;
     const mktItems = itemsOf("MARKETING COST");
@@ -1063,6 +1133,26 @@ export default function PNL_FormPengeluaranV2({ theme, profile, activeContext, c
     });
     return { totalMarketing };
   }, [mcCodesInDepo, mcAllValues]);
+  // BARU (permintaan user - "semuanya di breakdown"): rincian Marketing
+  // Cost per District (bukan cuma total), dikelompokkan per Area lalu
+  // per Depo - persis pola `depoOpexBreakdownByArea` di atas, cuma satu
+  // level lebih dalam (tiap Depo bisa punya banyak District/mc).
+  const mcMarketingBreakdownByArea = useMemo(() => {
+    const mktItems = itemsOf("MARKETING COST");
+    return depoGroupsByArea.map((g) => ({
+      area: g.area,
+      depos: g.depos.map((dp) => ({
+        id: dp.id,
+        name: dp.depo_name,
+        rows: (mcCodesByDepoId[dp.id] || []).map((mc) => {
+          const v = mcAllValues[mc] || {};
+          let total = 0;
+          mktItems.forEach((it) => { total += numOrZero(v[it.id]?.total); });
+          return { mc, total };
+        }),
+      })),
+    }));
+  }, [depoGroupsByArea, mcCodesByDepoId, mcAllValues]);
   // Nilai SDM gabungan dari 5 kemungkinan sumber (Depo/MC/Area/Region/
   // Partner) sesuai level tiap item - dipakai utk render tabel SDM &
   // hitung Total SDM yg benar (bukan cuma dari satu sumber).
@@ -1089,6 +1179,32 @@ export default function PNL_FormPengeluaranV2({ theme, profile, activeContext, c
     return out;
   }, [levelOfItem, mcAllValues, areaAllValues, regionAllValues, depoAllValues, partnerValues]);
   const sdmSummary = useMemo(() => summarizePengeluaran(sdmValuesMerged), [sdmValuesMerged]);
+  // BARU (permintaan user - "semuanya di breakdown", bukan cuma OPEX):
+  // rincian Total SDM per item & per entitas asal (sesuai level item
+  // itu sendiri - Depo/District/Area/Region/Partner), spy kelihatan
+  // kontribusi tiap entitas thd Total SDM, sama spt breakdown OPEX per
+  // Depo di atas. Entitas yg nilainya 0 tidak ditampilkan di rincian
+  // biar tetap rapi (tapi tetap ikut dihitung di total via sdmValuesMerged).
+  const sdmItemBreakdown = useMemo(() => {
+    return itemsOf("SDM").map((it) => {
+      const lvl = levelOfItem(it.id);
+      let entries;
+      if (lvl === "partner") {
+        const amt = numOrZero(partnerValues[it.id]?.total);
+        entries = amt ? [{ label: partnerName || "Partner", amount: amt }] : [];
+      } else if (lvl === "region") {
+        entries = allRegions.map((r) => ({ label: r, amount: numOrZero(regionAllValues[r]?.[it.id]?.total) })).filter((e) => e.amount);
+      } else if (lvl === "area") {
+        entries = allAreas.map((a) => ({ label: a, amount: numOrZero(areaAllValues[a]?.[it.id]?.total) })).filter((e) => e.amount);
+      } else if (lvl === "mc") {
+        entries = allMcsInPartner.map((mc) => ({ label: depoNameOfMc[mc] ? `${mc} — ${depoNameOfMc[mc]}` : mc, amount: numOrZero(mcAllValues[mc]?.[it.id]?.total) })).filter((e) => e.amount);
+      } else {
+        entries = deposAll.map((dp) => ({ label: dp.depo_name, amount: numOrZero(depoAllValues[dp.id]?.[it.id]?.total) })).filter((e) => e.amount);
+      }
+      const total = entries.reduce((s, e) => s + e.amount, 0);
+      return { id: it.id, item: it.item, salesGroup: it.salesGroup, level: lvl, total, entries };
+    });
+  }, [levelOfItem, deposAll, depoAllValues, mcAllValues, areaAllValues, regionAllValues, partnerValues, allAreas, allRegions, allMcsInPartner, depoNameOfMc, partnerName]);
 
   const cleanValues = (values, steps) => {
     const cleaned = {};
@@ -1469,25 +1585,56 @@ export default function PNL_FormPengeluaranV2({ theme, profile, activeContext, c
                       sebelumnya Total OPEX dirender terpisah di luar Card
                       lewat SubtotalBanner (kotak gradient sendiri di bawah),
                       sekarang jadi baris penutup DI DALAM Card yg sama. */}
-                  <Card t={t}><Body>
-                    <SecLabel t={t}>Level Depo <span style={{ fontWeight: 500, color: t.lo }}>— {contextBranch || "Area ini"} ({depos.length})</span></SecLabel>
-                    <EntityColumnTable items={itemsOf("OPEX")} entities={depos.map((dp) => ({ key: dp.id, label: dp.depo_name, mcs: mcCodesByDepoId[dp.id] || [] }))} valuesByEntity={depoAllValues} onChange={setDepoAllItemValue} readOnly={!editable || depos.length === 0} showKategori emptyLabel="Belum ada Depo di Area ini." t={t} />
-                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, marginTop: 16, paddingTop: 16, borderTop: `1px solid ${t.line}` }}>
-                      <span style={{ fontSize: 12, fontWeight: 800, letterSpacing: "0.06em", textTransform: "uppercase", color: t.mid }}>Total OPEX</span>
-                      <span style={{ fontSize: 20, fontWeight: 800, color: t.hi, fontVariantNumeric: "tabular-nums" }}>{fmtIDR(areaDepoSummary.totalOpex)}</span>
-                    </div>
-                  </Body></Card>
-                  {/* Sama spt OPEX ("buat konsepnya seperti total cost of money"
-                      -> dibalik: Cost of Money ikut disamakan spt OPEX) -
-                      tabel item + Total Cost of Money digabung 1 Card. */}
-                  <Card t={t}><Body>
-                    <SecLabel t={t}>Level Depo <span style={{ fontWeight: 500, color: t.lo }}>— {contextBranch || "Area ini"} ({depos.length})</span></SecLabel>
-                    <EntityColumnTable items={itemsOf("COST OF MONEY")} entities={depos.map((dp) => ({ key: dp.id, label: dp.depo_name, mcs: mcCodesByDepoId[dp.id] || [] }))} valuesByEntity={depoAllValues} onChange={setDepoAllItemValue} readOnly={!editable || depos.length === 0} showKategori emptyLabel="Belum ada Depo di Area ini." t={t} />
-                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, marginTop: 16, paddingTop: 16, borderTop: `1px solid ${t.line}` }}>
-                      <span style={{ fontSize: 12, fontWeight: 800, letterSpacing: "0.06em", textTransform: "uppercase", color: t.mid }}>Total Cost of Money</span>
-                      <span style={{ fontSize: 20, fontWeight: 800, color: t.hi, fontVariantNumeric: "tabular-nums" }}>{fmtIDR(areaDepoSummary.totalCostOfMoney)}</span>
-                    </div>
-                  </Body></Card>
+                  {/* BARU (permintaan user - "harus ada pilihan utk semua
+                      area... pastikan ui nya tetap rapi walau menampilkan
+                      semua area"): saat mode "Semua Area" (contextBranch
+                      kosong), depoGroupsByArea > 1 - setiap Area dapat
+                      Card/section SENDIRI dgn judul Area-nya sendiri,
+                      BUKAN 1 tabel raksasa gabungan semua Depo dari 6+
+                      Area sekaligus (susah dibaca & gampang salah lihat
+                      kolom punya Area mana). Saat 1 Area spesifik sudah
+                      dipilih, hasilnya identik spt sebelumnya (cuma 1
+                      Card, 1 Area). Input tetap per-Depo spt biasa -
+                      TIDAK ada penggabungan angka antar Area, cuma
+                      tampilannya yg dikelompokkan rapi. */}
+                  {depoGroupsByArea.map((g) => {
+                    const gOpex = g.depos.reduce((s, dp) => s + itemsOf("OPEX").reduce((s2, it) => s2 + numOrZero(depoAllValues[dp.id]?.[it.id]?.total), 0), 0);
+                    const gCost = g.depos.reduce((s, dp) => s + itemsOf("COST OF MONEY").reduce((s2, it) => s2 + numOrZero(depoAllValues[dp.id]?.[it.id]?.total), 0), 0);
+                    return (
+                      <Fragment key={g.area}>
+                        {depoGroupsByArea.length > 1 && (
+                          <div style={{ display: "flex", alignItems: "center", gap: 8, margin: "4px 0 -4px", padding: "0 2px" }}>
+                            <MapPin size={13} style={{ color: t.blue, flexShrink: 0 }} />
+                            <span style={{ fontSize: 12.5, fontWeight: 800, color: t.hi }}>{g.area}</span>
+                            <span style={{ fontSize: 11, color: t.lo, fontWeight: 600 }}>({g.depos.length} Depo)</span>
+                          </div>
+                        )}
+                        <Card t={t}><Body>
+                          <SecLabel t={t}>Level Depo <span style={{ fontWeight: 500, color: t.lo }}>— {g.area} ({g.depos.length})</span></SecLabel>
+                          <EntityColumnTable items={itemsOf("OPEX")} entities={g.depos.map((dp) => ({ key: dp.id, label: dp.depo_name, mcs: mcCodesByDepoId[dp.id] || [] }))} valuesByEntity={depoAllValues} onChange={setDepoAllItemValue} readOnly={!editable || g.depos.length === 0} showKategori emptyLabel="Belum ada Depo di Area ini." t={t} />
+                          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, marginTop: 16, paddingTop: 16, borderTop: `1px solid ${t.line}` }}>
+                            <span style={{ fontSize: 12, fontWeight: 800, letterSpacing: "0.06em", textTransform: "uppercase", color: t.mid }}>Total OPEX{depoGroupsByArea.length > 1 ? ` — ${g.area}` : ""}</span>
+                            <span style={{ fontSize: 20, fontWeight: 800, color: t.hi, fontVariantNumeric: "tabular-nums" }}>{fmtIDR(gOpex)}</span>
+                          </div>
+                        </Body></Card>
+                        {/* Sama spt OPEX ("buat konsepnya seperti total cost of
+                            money" -> dibalik: Cost of Money ikut disamakan
+                            spt OPEX) - tabel item + Total Cost of Money
+                            digabung 1 Card, ikut dikelompokkan per Area. */}
+                        <Card t={t}><Body>
+                          <SecLabel t={t}>Level Depo <span style={{ fontWeight: 500, color: t.lo }}>— {g.area} ({g.depos.length})</span></SecLabel>
+                          <EntityColumnTable items={itemsOf("COST OF MONEY")} entities={g.depos.map((dp) => ({ key: dp.id, label: dp.depo_name, mcs: mcCodesByDepoId[dp.id] || [] }))} valuesByEntity={depoAllValues} onChange={setDepoAllItemValue} readOnly={!editable || g.depos.length === 0} showKategori emptyLabel="Belum ada Depo di Area ini." t={t} />
+                          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, marginTop: 16, paddingTop: 16, borderTop: `1px solid ${t.line}` }}>
+                            <span style={{ fontSize: 12, fontWeight: 800, letterSpacing: "0.06em", textTransform: "uppercase", color: t.mid }}>Total Cost of Money{depoGroupsByArea.length > 1 ? ` — ${g.area}` : ""}</span>
+                            <span style={{ fontSize: 20, fontWeight: 800, color: t.hi, fontVariantNumeric: "tabular-nums" }}>{fmtIDR(gCost)}</span>
+                          </div>
+                        </Body></Card>
+                      </Fragment>
+                    );
+                  })}
+                  {depoGroupsByArea.length > 1 && (
+                    <SubtotalBanner label="Total OPEX + Cost of Money — Semua Area" value={areaDepoSummary.totalOpex + areaDepoSummary.totalCostOfMoney} />
+                  )}
                 </div>
               )}
             </>
@@ -1610,40 +1757,144 @@ export default function PNL_FormPengeluaranV2({ theme, profile, activeContext, c
             <>
               <StepHeroDepo
                 icon={FileText} eyebrow="Langkah 4 dari 4" title="Ringkasan Akhir"
-                depoName={!needsDepoGate && selectedDepoId ? depos.find((dp) => dp.id === selectedDepoId)?.depo_name : undefined}
-                depoControl={!needsDepoGate && depoOptions.length > 0 ? (
-                  <ScopeSelector label="Depo" value={selectedDepoId} onChange={setSelectedDepoId} options={depoOptions} t={t} compact
-                    extra={editable && <button onClick={() => setShowDepoManager((s) => !s)} className="v2btn-g" title="Kelola Depo" style={{ padding: "7px 9px", width: 30, height: 30, display: "inline-flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}><Settings2 size={13} /></button>} />
-                ) : undefined}
+                depoName={!needsDepoGate ? `Semua Depo (${depos.length})` : undefined}
                 region={currentRegion} area={contextBranch}
                 areaOptions={areaOptions} onAreaChange={editable ? onAreaChange : undefined}
-                mcs={mcCodesInDepo}
-                mcControl={<ScopeSelector label="District" value={selectedMc} onChange={setSelectedMc} options={mcOptions} t={t} compact />}
-                totalLabel="Grand Total (Depo + District terpilih)"
-                totalValue={!needsDepoGate ? depoSummary.totalOpex + depoSummary.totalCostOfMoney + sdmSummary.totalSdm + mcSummary.totalMarketing : undefined}
+                mcControl={<span style={{ fontSize: 14, fontWeight: 800, color: t.hi, textTransform: "uppercase" }}>Semua District</span>}
+                totalLabel="Grand Total (Area + SDM Partner)"
+                totalValue={!needsDepoGate ? areaDepoSummary.totalOpex + areaDepoSummary.totalCostOfMoney + sdmSummary.totalSdm + areaMcSummary.totalMarketing : undefined}
                 t={t}
               />
               <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+                {/* BARU (permintaan user - "review tetap di level area...
+                    ada breakdownnya opexnya ini dari depo mana saja"):
+                    Review Langkah 4 TIDAK lagi di-filter ke 1 Depo/District
+                    terpilih - selalu menampilkan total SELURUH Depo &
+                    District di Area yg aktif, konsisten dgn apa yg diisi
+                    di Langkah 1/3 (yg juga sudah tampil per-Depo/District
+                    sbg kolom tabel), lengkap dgn rincian kontribusi tiap
+                    Depo supaya kelihatan asalnya. */}
                 <Card t={t}><Body>
-                  <SecLabel t={t}>OPEX, Cost of Money & SDM — Depo: {depoOptions.find((o) => o.value === selectedDepoId)?.label || "—"}</SecLabel>
-                  <SumRow icon={Building2} label="Total OPEX" value={depoSummary.totalOpex} bold t={t} />
-                  <SumRow icon={Coins} label="Total Cost of Money" value={depoSummary.totalCostOfMoney} bold t={t} />
+                  <SecLabel t={t}>OPEX & Cost of Money — {contextBranch || "Semua Area"} <span style={{ fontWeight: 500, color: t.lo }}>(semua {depos.length} Depo)</span></SecLabel>
+                  <SumRow icon={Building2} label="Total OPEX" value={areaDepoSummary.totalOpex} bold t={t} />
+                  <SumRow icon={Coins} label="Total Cost of Money" value={areaDepoSummary.totalCostOfMoney} bold t={t} />
+                  {depos.length > 0 && (
+                    <div style={{ marginTop: 10, paddingTop: 10, borderTop: `1px dashed ${t.line}` }}>
+                      <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: "0.04em", textTransform: "uppercase", color: t.lo, padding: "0 0 4px" }}>Rincian per Depo</div>
+                      {depoOpexBreakdownByArea.map((g) => (
+                        <Fragment key={g.area}>
+                          {depoOpexBreakdownByArea.length > 1 && (
+                            <div style={{ display: "flex", alignItems: "center", gap: 6, padding: "8px 0 3px" }}>
+                              <MapPin size={11} style={{ color: t.blue, flexShrink: 0 }} />
+                              <span style={{ fontSize: 11, fontWeight: 800, color: t.hi }}>{g.area}</span>
+                            </div>
+                          )}
+                          {g.rows.map((dp) => (
+                            <div key={dp.id} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, padding: "7px 0 7px", paddingLeft: depoOpexBreakdownByArea.length > 1 ? 17 : 0, borderBottom: `1px solid ${t.lineH}` }}>
+                              <span style={{ fontSize: 12.5, fontWeight: 600, color: t.mid, minWidth: 0 }}>{dp.name}</span>
+                              <div style={{ display: "flex", alignItems: "center", gap: 14, flexShrink: 0 }}>
+                                <span style={{ fontSize: 11, color: t.lo }}>OPEX <b style={{ color: t.hi, fontWeight: 700 }}>{fmtIDR(dp.opex)}</b></span>
+                                <span style={{ fontSize: 11, color: t.lo }}>CoM <b style={{ color: t.hi, fontWeight: 700 }}>{fmtIDR(dp.cost)}</b></span>
+                              </div>
+                            </div>
+                          ))}
+                        </Fragment>
+                      ))}
+                    </div>
+                  )}
+                </Body></Card>
+                <Card t={t}><Body>
+                  {/* Beda dgn OPEX/Cost of Money/Marketing (sekarang DIJUMLAH
+                      dari seluruh Depo/District se-Area), angka SDM di sini
+                      SELALU total SELURUH Partner (semua Region/Area/Depo/
+                      District) - sesuai cara pengisiannya di Langkah 2 ("SDM
+                      diisi sekaligus utk semua Region, Area, Depo & District
+                      milik partner ini"). Label dibuat eksplisit di sini
+                      supaya tidak disangka beda/salah hitung dibanding
+                      Langkah 2 (laporan user - "mengapa di review beda-beda
+                      angkanya"). */}
+                  <SecLabel t={t}>Total SDM — Seluruh Partner <span style={{ fontWeight: 500, color: t.lo }}>(bukan cuma Area ini)</span></SecLabel>
                   <SumRow icon={Users} label="Total SDM" value={sdmSummary.totalSdm} bold t={t} />
                   <SumRow label="HR Cost Sales" value={sdmSummary.totalSdmSales} indent t={t} />
                   <SumRow label="HR Cost Non Sales" value={sdmSummary.totalSdmNonSales} indent t={t} />
+                  <div style={{ marginTop: 10, paddingTop: 10, borderTop: `1px dashed ${t.line}` }}>
+                    <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: "0.04em", textTransform: "uppercase", color: t.lo, padding: "0 0 4px" }}>Rincian per Item & Sumber</div>
+                    {["sales", "non_sales"].map((grp) => {
+                      const grpItems = sdmItemBreakdown.filter((it) => it.salesGroup === grp);
+                      if (grpItems.length === 0) return null;
+                      return (
+                        <Fragment key={grp}>
+                          <div style={{ fontSize: 10.5, fontWeight: 800, color: t.lo, textTransform: "uppercase", padding: "8px 0 3px" }}>{grp === "sales" ? "HR Cost Sales" : "HR Cost Non Sales"}</div>
+                          {grpItems.map((it) => (
+                            <div key={it.id} style={{ padding: "6px 0", borderBottom: `1px solid ${t.lineH}` }}>
+                              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
+                                <span style={{ fontSize: 12.5, fontWeight: 600, color: t.mid, minWidth: 0 }}>
+                                  {it.item} <span style={{ fontSize: 9.5, fontWeight: 700, color: t.lo, textTransform: "uppercase", letterSpacing: "0.04em" }}>({SDM_LEVEL_LABEL[it.level]})</span>
+                                </span>
+                                <b style={{ fontSize: 12.5, color: t.hi, flexShrink: 0 }}>{fmtIDR(it.total)}</b>
+                              </div>
+                              {it.entries.length > 0 ? (
+                                <div style={{ marginTop: 4, paddingLeft: 12, display: "flex", flexDirection: "column", gap: 2 }}>
+                                  {it.entries.map((e, i) => (
+                                    <div key={i} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
+                                      <span style={{ fontSize: 11, color: t.lo, minWidth: 0 }}>{e.label}</span>
+                                      <span style={{ fontSize: 11, color: t.mid, fontWeight: 600, flexShrink: 0 }}>{fmtIDR(e.amount)}</span>
+                                    </div>
+                                  ))}
+                                </div>
+                              ) : (
+                                <div style={{ marginTop: 2, fontSize: 10.5, color: t.lo, fontStyle: "italic" }}>Belum diisi</div>
+                              )}
+                            </div>
+                          ))}
+                        </Fragment>
+                      );
+                    })}
+                  </div>
                 </Body></Card>
                 <Card t={t}><Body>
-                  <SecLabel t={t}>Marketing Cost — District: {mcOptions.find((o) => o.value === selectedMc)?.label || "—"}</SecLabel>
-                  <SumRow icon={Megaphone} label="Total Marketing Cost" value={mcSummary.totalMarketing} bold t={t} />
+                  <SecLabel t={t}>Marketing Cost — {contextBranch || "Semua Area"} <span style={{ fontWeight: 500, color: t.lo }}>(semua District)</span></SecLabel>
+                  <SumRow icon={Megaphone} label="Total Marketing Cost" value={areaMcSummary.totalMarketing} bold t={t} />
+                  {depos.length > 0 && (
+                    <div style={{ marginTop: 10, paddingTop: 10, borderTop: `1px dashed ${t.line}` }}>
+                      <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: "0.04em", textTransform: "uppercase", color: t.lo, padding: "0 0 4px" }}>Rincian per District</div>
+                      {mcMarketingBreakdownByArea.map((g) => (
+                        <Fragment key={g.area}>
+                          {mcMarketingBreakdownByArea.length > 1 && (
+                            <div style={{ display: "flex", alignItems: "center", gap: 6, padding: "8px 0 3px" }}>
+                              <MapPin size={11} style={{ color: t.blue, flexShrink: 0 }} />
+                              <span style={{ fontSize: 11, fontWeight: 800, color: t.hi }}>{g.area}</span>
+                            </div>
+                          )}
+                          {g.depos.map((dp) => (
+                            <Fragment key={dp.id}>
+                              {g.depos.length > 1 && (
+                                <div style={{ fontSize: 10.5, fontWeight: 700, color: t.lo, padding: "6px 0 2px", paddingLeft: mcMarketingBreakdownByArea.length > 1 ? 17 : 0 }}>{dp.name}</div>
+                              )}
+                              {dp.rows.length === 0 && (
+                                <div style={{ fontSize: 10.5, color: t.lo, fontStyle: "italic", padding: "4px 0", paddingLeft: (mcMarketingBreakdownByArea.length > 1 ? 17 : 0) + (g.depos.length > 1 ? 10 : 0) }}>Belum ada District di Depo ini.</div>
+                              )}
+                              {dp.rows.map((r) => (
+                                <div key={r.mc} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, padding: "6px 0", paddingLeft: (mcMarketingBreakdownByArea.length > 1 ? 17 : 0) + (g.depos.length > 1 ? 10 : 0), borderBottom: `1px solid ${t.lineH}` }}>
+                                  <span style={{ fontSize: 12, color: t.mid, fontWeight: 600 }}>{r.mc}</span>
+                                  <b style={{ fontSize: 12, color: t.hi }}>{fmtIDR(r.total)}</b>
+                                </div>
+                              ))}
+                            </Fragment>
+                          ))}
+                        </Fragment>
+                      ))}
+                    </div>
+                  )}
                 </Body></Card>
-                <SubtotalBanner label="Grand Total Pengeluaran (Depo + District terpilih)" value={depoSummary.totalOpex + depoSummary.totalCostOfMoney + sdmSummary.totalSdm + mcSummary.totalMarketing} />
+                <SubtotalBanner label="Grand Total Pengeluaran (Area + SDM Partner)" value={areaDepoSummary.totalOpex + areaDepoSummary.totalCostOfMoney + sdmSummary.totalSdm + areaMcSummary.totalMarketing} />
               </div>
             </>
           )}
 
           <div style={{ display: "flex", alignItems: "flex-start", gap: 8, fontSize: 11, color: t.lo, padding: "16px 2px 0" }}>
             <Info size={12} style={{ flexShrink: 0, marginTop: 1 }} />
-            <span>Qty dan Total (Rp) diisi terpisah dan tidak dikalikan otomatis. OPEX, Cost of Money & SDM disimpan per Depo, Marketing Cost disimpan per District (MC).</span>
+            <span>Qty dan Total (Rp) diisi terpisah dan tidak dikalikan otomatis. OPEX, Cost of Money & Marketing Cost di Langkah 4 dijumlahkan dari SELURUH Depo & District di Area ini. SDM diisi & ditotal untuk SELURUH Partner (semua Region/Area/Depo/District sekaligus) — angkanya sama di mana pun Area yang dipilih.</span>
           </div>
 
           <FooterBar t={t} d={d}>

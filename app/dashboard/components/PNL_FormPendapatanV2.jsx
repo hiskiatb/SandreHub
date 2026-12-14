@@ -298,6 +298,27 @@ export default function PNL_FormPendapatanV2({ theme, profile, activeContext, ca
               </div>
             </div>
           </div>
+          {/* BARU (permintaan user - "harus ada pilihan utk semua area...
+              pastikan logic-logic ini sangat sangat tepat"): filter Area
+              di atas (page.jsx) sekarang BOLEH dikosongkan ("Semua Area")
+              utk tab ini, SAMA spt Summary V2 - tapi Form Pendapatan
+              sifatnya "Area Level" (1 baris data per Area, TIDAK bisa
+              digabung/diisi sekaligus utk banyak Area spt SDM Partner/
+              Region di Form Pengeluaran). Tanpa gate ini, form di bawah
+              tetap kelihatan "aktif" (angka 0 semua, tombol Simpan
+              kelihatan bisa diklik) walau sebenarnya handleSave sudah
+              di-guard (`if (!ctxKey) return`) jadi klik Simpan tanpa Area
+              TIDAK menyimpan apa2 secara diam2 - tapi itu membingungkan
+              (user kira sudah tersimpan). Sekarang tampilkan pesan tegas
+              & sembunyikan form input-nya sampai 1 Area dipilih, supaya
+              TIDAK ADA celah salah-baca/salah-simpan data lintas-Area. */}
+          {!activeContext?.branch && areaOptions && areaOptions.length > 0 ? (
+            <div style={{ display: "flex", alignItems: "flex-start", gap: 10, padding: "16px 18px", borderRadius: 12, border: `1px solid ${t.amberBd}`, background: t.amberBg, color: t.amber, fontSize: 13, fontWeight: 600, lineHeight: 1.6 }}>
+              <Info size={16} style={{ flexShrink: 0, marginTop: 1 }} />
+              <span>Pilih salah satu Area dulu (lewat selector di atas) untuk mulai mengisi Form Pendapatan. Pendapatan diisi per-Area satu per satu — kalau Partner ini punya banyak Area, ulangi langkah yang sama untuk tiap Area setelah Area sebelumnya selesai & tersimpan.</span>
+            </div>
+          ) : (
+          <>
           <div style={{ display: "flex", flexDirection: "column", gap: 14, marginBottom: 28 }}>
             <Card t={t}><Body>
               <SecLabel t={t}>Total Margin Penjualan</SecLabel>
@@ -448,8 +469,10 @@ export default function PNL_FormPendapatanV2({ theme, profile, activeContext, ca
             </Body></Card>
             <SubtotalBanner label="Total Distribution Fee & Rewards" value={totals.dataProvided} />
           </div>
+          </>
+          )}
 
-          {canSave && (
+          {canSave && !!activeContext?.branch && (
             <FooterBar t={t} d={d}>
               <button onClick={handleSave} disabled={saving || !dirty || luarTemplateNoteRequired} className="v2btn-p"><Save size={13} />{saving ? "Menyimpan..." : "Simpan"}</button>
             </FooterBar>
