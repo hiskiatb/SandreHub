@@ -19,7 +19,7 @@
 // sebelumnya). Katalog item tetap sama (PENGELUARAN_CATALOG di bawah),
 // hanya SUMBER DATA & KEY PENYIMPANANNYA yang berubah.
 import { useEffect, useMemo, useState, useCallback, useRef, Fragment } from "react";
-import { ArrowDownLeft, ArrowLeft, ArrowRight, Building2, ChevronDown, Coins, FileText, Globe2, GripVertical, Info, MapPin, Megaphone, MoreVertical, Save, Settings2, Users, X } from "lucide-react";
+import { ArrowDownLeft, ArrowLeft, ArrowRight, Building2, CheckCircle2, ChevronDown, Coins, FileText, Globe2, GripVertical, Info, MapPin, Megaphone, MoreVertical, Save, Settings2, Users, X } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import { createPortal } from "react-dom";
 import supabase from "../../../lib/supabase";
@@ -988,6 +988,32 @@ export default function PNL_FormPengeluaranV2({ theme, profile, activeContext, c
     return () => { cancelled = true; };
   }, [areaAllCtxKey, partnerName, allAreas, monthInt, yearInt]);
 
+  // BARU (permintaan user - "perlu satu kolom tambahan lagi untuk
+  // melakukan finalisasi ... tombol simpan berubah menjadi save as draft,
+  // dan untuk save as final"): status finalisasi Pengeluaran berlaku PER
+  // AREA+BULAN (bukan per Partner/bulan - 1 Partner bisa punya 6+ Area,
+  // tiap Area selesai diisi & dicek di waktu berbeda-beda), dibaca dari
+  // kolom `is_finalized`/`finalized_at` yg SUDAH ADA di tabel
+  // `pnl_pengeluaran_area_v2` tapi belum pernah dipakai - baris Area ini
+  // dipakai sbg "representasi" status finalisasi seluruh Area (Depo +
+  // District + SDM Region/Partner yg ikut ditampilkan di Review), bukan
+  // kunci/lock (tetap bisa diedit kapan saja setelahnya).
+  const [areaFinalized, setAreaFinalized] = useState(false);
+  const [areaFinalizedAt, setAreaFinalizedAt] = useState(null);
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      if (!periodReady || !partnerName || !contextBranch) { setAreaFinalized(false); setAreaFinalizedAt(null); return; }
+      const { data, error } = await supabase.from("pnl_pengeluaran_area_v2").select("is_finalized, finalized_at")
+        .eq("partner_name", partnerName).eq("branch", contextBranch).eq("month", monthInt).eq("year", yearInt).maybeSingle();
+      if (cancelled) return;
+      if (error) { console.error("[PNL_FormPengeluaranV2] gagal load status finalisasi Area:", error.message); return; }
+      setAreaFinalized(!!data?.is_finalized);
+      setAreaFinalizedAt(data?.finalized_at || null);
+    })();
+    return () => { cancelled = true; };
+  }, [periodReady, partnerName, contextBranch, monthInt, yearInt]);
+
   const [regionAllValues, setRegionAllValues] = useState({});
   const [regionAllDirty, setRegionAllDirty] = useState(false);
   const [regionAllLoadedKey, setRegionAllLoadedKey] = useState(null);
@@ -1354,7 +1380,57 @@ export default function PNL_FormPengeluaranV2({ theme, profile, activeContext, c
     if (isMcStep) return saveMcAll();
     return Promise.all([saveDepoAll(), saveMcAll(), saveAreaAll(), saveRegionAll(), savePartner()]);
   };
+  // BARU (permintaan user - "ada konfirmasi pop up sebelum simpan dan
+  // finalisasi"): dipakai tiap tombol Simpan (Step 1-3 & Step 4) - minta
+  // konfirmasi dulu sebelum benar2 menyimpan.
+  const confirmAndSave = () => {
+    if (!window.confirm("Simpan perubahan yang sudah diisi?")) return;
+    handleSave();
+  };
   const anyDirty = depoAllDirty || mcAllDirty || areaAllDirty || regionAllDirty || partnerDirty;
+  // BARU: ubah status finalisasi (Final/Draft) utk Area yg lagi aktif
+  // (contextBranch) - berlaku utk SEMUA Depo & District di Area ini,
+  // PLUS baris SDM level Region (kalau Area ini punya Region) & level
+  // Partner (krn ikut ditampilkan sbg "Total SDM" di Review Langkah 4
+  // Area ini - permintaan user: "termasuk SDM Region/Partner yang ikut
+  // ditampilkan"). TIDAK mengunci field (permintaan user: "tidak, cuma
+  // status saja") - sengaja TIDAK menyentuh is_finalized di handleSave/
+  // save*All biasa (supaya Simpan Draft di Area lain tidak diam2 ikut
+  // "membuka kembali" status Final Area ini - update finalisasi cuma
+  // lewat fungsi khusus ini, scope-nya sengaja dibatasi ke Depo/District
+  // milik Area aktif saja, BUKAN seluruh Partner).
+  const setAreaFinalizeStatus = async (finalize) => {
+    if (!contextBranch) return;
+    const label = finalize ? "Finalisasi" : "Buka Kembali (batalkan status Final)";
+    const confirmMsg = finalize
+      ? `Yakin Finalisasi data Pengeluaran Area "${contextBranch}" bulan ini? Perubahan yang belum tersimpan akan ikut disimpan dulu. Data tetap bisa diedit lagi nanti kalau diperlukan.`
+      : `Yakin batalkan status Final Area "${contextBranch}" dan kembalikan ke Draft?`;
+    if (!window.confirm(confirmMsg)) return;
+    setSaving(true);
+    try {
+      if (finalize) await handleSave(); // simpan dulu perubahan terkini spy tidak ketinggalan sebelum ditandai Final
+      const now = new Date().toISOString();
+      const patch = { is_finalized: !!finalize, finalized_at: finalize ? now : null, finalized_by: finalize ? (profile?.id || null) : null };
+      const depoIds = depos.map((dp) => dp.id);
+      const mcs = Array.from(new Set(depoIds.flatMap((id) => mcCodesByDepoId[id] || [])));
+      const tasks = [];
+      if (depoIds.length > 0) tasks.push(supabase.from("pnl_pengeluaran_depo_v2").update(patch).in("depo_id", depoIds).eq("month", monthInt).eq("year", yearInt));
+      if (mcs.length > 0) tasks.push(supabase.from("pnl_pengeluaran_mc_v2").update(patch).in("mc", mcs).eq("month", monthInt).eq("year", yearInt));
+      tasks.push(supabase.from("pnl_pengeluaran_area_v2").update(patch).eq("partner_name", partnerName).eq("branch", contextBranch).eq("month", monthInt).eq("year", yearInt));
+      if (currentRegion) tasks.push(supabase.from("pnl_pengeluaran_region_v2").update(patch).eq("partner_name", partnerName).eq("region", currentRegion).eq("month", monthInt).eq("year", yearInt));
+      tasks.push(supabase.from("pnl_pengeluaran_partner_v2").update(patch).eq("partner_name", partnerName).eq("month", monthInt).eq("year", yearInt));
+      const results = await Promise.all(tasks);
+      const failed = results.find((r) => r.error);
+      if (failed) throw failed.error;
+      setAreaFinalized(!!finalize);
+      setAreaFinalizedAt(patch.finalized_at);
+      setSavedPopup(true); setTimeout(() => setSavedPopup(false), 1800);
+    } catch (e) {
+      alert(e.message || `Gagal ${label.toLowerCase()}.`);
+    } finally {
+      setSaving(false);
+    }
+  };
 
   const depoOptions = depos.map((dp) => ({ value: dp.id, label: dp.depo_name }));
   const mcOptions = mcListInSelectedDepo.map((m) => ({ value: m.mc, label: m.mc }));
@@ -1898,11 +1974,29 @@ export default function PNL_FormPengeluaranV2({ theme, profile, activeContext, c
           </div>
 
           <FooterBar t={t} d={d}>
-            {editable && step < 4 && !needsDepoGate && <button onClick={handleSave} disabled={saving || !anyDirty} className="v2btn-g"><Save size={13} />{saving ? "Menyimpan..." : "Simpan"}</button>}
+            {step === 4 && !needsDepoGate && (
+              <div style={{ display: "flex", alignItems: "center", gap: 8, marginRight: "auto" }}>
+                {!contextBranch ? (
+                  <span style={{ fontSize: 11, color: t.lo, fontWeight: 600 }}>Pilih 1 Area dulu untuk bisa Finalisasi</span>
+                ) : areaFinalized ? (
+                  <span style={{ display: "inline-flex", alignItems: "center", gap: 5, padding: "5px 12px", borderRadius: 99, background: t.greenBg, border: `1px solid ${t.greenBd}`, color: t.green, fontSize: 10.5, fontWeight: 800, letterSpacing: "0.06em", textTransform: "uppercase" }}><CheckCircle2 size={12} />Final — {contextBranch}{areaFinalizedAt ? ` · ${new Date(areaFinalizedAt).toLocaleDateString("id-ID", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })}` : ""}</span>
+                ) : (
+                  <span style={{ display: "inline-flex", alignItems: "center", gap: 5, padding: "5px 12px", borderRadius: 99, background: t.amberBg, border: `1px solid ${t.amberBd}`, color: t.amber, fontSize: 10.5, fontWeight: 800, letterSpacing: "0.06em", textTransform: "uppercase" }}>Draft — {contextBranch}</span>
+                )}
+              </div>
+            )}
+            {editable && step < 4 && !needsDepoGate && <button onClick={confirmAndSave} disabled={saving || !anyDirty} className="v2btn-g"><Save size={13} />{saving ? "Menyimpan..." : "Simpan"}</button>}
             {step > 1 && <button onClick={() => setStep((s) => s - 1)} className="v2btn-g"><ArrowLeft size={13} />Kembali</button>}
             {step < 4
               ? <button onClick={() => setStep((s) => s + 1)} className="v2btn-p">Lanjut <ArrowRight size={13} /></button>
-              : (editable && <button onClick={handleSave} disabled={saving || !anyDirty} className="v2btn-p"><Save size={13} />{saving ? "Menyimpan..." : "Simpan"}</button>)}
+              : (editable && !needsDepoGate && (
+                  <>
+                    <button onClick={confirmAndSave} disabled={saving || !anyDirty} className="v2btn-g"><Save size={13} />{saving ? "Menyimpan..." : "Simpan Draft"}</button>
+                    {contextBranch && (areaFinalized
+                      ? <button onClick={() => setAreaFinalizeStatus(false)} disabled={saving} className="v2btn-g">Buka Kembali</button>
+                      : <button onClick={() => setAreaFinalizeStatus(true)} disabled={saving || depos.length === 0} className="v2btn-p"><CheckCircle2 size={13} />{saving ? "Memproses..." : "Simpan & Finalisasi Area"}</button>)}
+                  </>
+                ))}
           </FooterBar>
         </>
       )}

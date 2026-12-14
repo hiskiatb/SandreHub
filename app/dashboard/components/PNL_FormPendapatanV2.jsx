@@ -23,7 +23,7 @@
 // Disimpan ke tabel `pnl_reports_v2` (terpisah dari pnl_reports V1),
 // 1 baris per partner+branch+mpc_mp3+month+year.
 import { useEffect, useMemo, useState, useCallback, useRef } from "react";
-import { ArrowUpRight, Banknote, ChevronDown, Gauge, Globe2, Info, Lock, MapPin, Save, ShieldCheck } from "lucide-react";
+import { ArrowUpRight, Banknote, CheckCircle2, ChevronDown, Gauge, Globe2, Info, Lock, MapPin, Save, ShieldCheck } from "lucide-react";
 import supabase from "../../../lib/supabase";
 import {
   FONT, GRAD, mk, V2Styles, NumInput, Card, Body, SecLabel, TH, FormHeader, SecHero, LockedFieldPopup,
@@ -137,6 +137,16 @@ export default function PNL_FormPendapatanV2({ theme, profile, activeContext, ca
   const [luarTemplateNote, setLuarTemplateNote] = useState("");
   const [dataProvided, setDataProvided] = useState(emptyDataProvided);
   const [dirty, setDirty] = useState(false);
+  // BARU (permintaan user - "perlu satu kolom tambahan lagi untuk
+  // melakukan finalisasi ... tombol simpan berubah menjadi save as draft,
+  // dan untuk save as final"): status finalisasi per Area+bulan, dibaca
+  // dari kolom `is_finalized`/`finalized_at` yg SUDAH ADA di tabel
+  // `pnl_reports_v2` tapi belum pernah dipakai. Bukan kunci/lock (tetap
+  // bisa diedit kapan saja) - cuma penanda status, dipakai jg oleh
+  // Control Center nanti utk status Draft/Final yg akurat (bukan cuma
+  // "ada isi/tidak").
+  const [isFinalized, setIsFinalized] = useState(false);
+  const [finalizedAt, setFinalizedAt] = useState(null);
   const loading = !!ctxKey && loadedKey !== ctxKey;
 
   const canEditIncome = !!canEditPendapatan && !readOnly;
@@ -173,6 +183,8 @@ export default function PNL_FormPendapatanV2({ theme, profile, activeContext, ca
       setDataProvided(dp);
       setLuarTemplateAmount(numOrZero(data?.luar_template_amount));
       setLuarTemplateNote(data?.luar_template_note || "");
+      setIsFinalized(!!data?.is_finalized);
+      setFinalizedAt(data?.finalized_at || null);
       setDirty(false);
       setLoadedKey(ctxKey);
     })();
@@ -188,7 +200,14 @@ export default function PNL_FormPendapatanV2({ theme, profile, activeContext, ca
     return { im3, id3, margin: im3 + id3, luar, partner: im3 + id3 + luar, dataProvided: dp };
   }, [margin, dataProvided, luarTemplateAmount]);
 
-  const handleSave = async () => {
+  // BARU: `finalize` - false = "Simpan Draft" (status ditandai belum
+  // final, walau sebelumnya sudah pernah Final - begitu ada yg diedit &
+  // disimpan ulang sbg Draft, statusnya memang harus balik jadi belum
+  // final, bukan "Final" basi yg datanya sudah berubah), true = "Simpan &
+  // Finalisasi" (status ditandai final + dicatat waktu & siapa yg
+  // finalisasi). TIDAK mengunci field - field tetap bisa diedit kapan
+  // saja sesudahnya (permintaan user: "tidak, cuma status saja").
+  const handleSave = async (finalize) => {
     if (!ctxKey) return;
     if (luarTemplateNoteRequired) {
       alert("Keterangan wajib diisi kalau Nominal \"Di Luar Template\" tidak kosong.");
@@ -204,6 +223,9 @@ export default function PNL_FormPendapatanV2({ theme, profile, activeContext, ca
         year: toYearInt(activeContext.year),
         user_id: profile?.id || null,
         updated_at: new Date().toISOString(),
+        is_finalized: !!finalize,
+        finalized_at: finalize ? new Date().toISOString() : null,
+        finalized_by: finalize ? (profile?.id || null) : null,
       };
       if (canEditIncome) {
         payload.split_im3_3id = true; // IM3 & 3ID selalu dipisah
@@ -220,6 +242,8 @@ export default function PNL_FormPendapatanV2({ theme, profile, activeContext, ca
       if (error) throw error;
       setDirty(false);
       setIsFormDirty?.(false);
+      setIsFinalized(!!finalize);
+      setFinalizedAt(payload.finalized_at);
       setSavedPopup(true);
       setTimeout(() => setSavedPopup(false), 1800);
     } catch (e) {
@@ -474,7 +498,25 @@ export default function PNL_FormPendapatanV2({ theme, profile, activeContext, ca
 
           {canSave && !!activeContext?.branch && (
             <FooterBar t={t} d={d}>
-              <button onClick={handleSave} disabled={saving || !dirty || luarTemplateNoteRequired} className="v2btn-p"><Save size={13} />{saving ? "Menyimpan..." : "Simpan"}</button>
+              <div style={{ display: "flex", alignItems: "center", gap: 8, marginRight: "auto" }}>
+                {isFinalized ? (
+                  <span style={{ display: "inline-flex", alignItems: "center", gap: 5, padding: "5px 12px", borderRadius: 99, background: t.greenBg, border: `1px solid ${t.greenBd}`, color: t.green, fontSize: 10.5, fontWeight: 800, letterSpacing: "0.06em", textTransform: "uppercase" }}><CheckCircle2 size={12} />Final{finalizedAt ? ` · ${new Date(finalizedAt).toLocaleDateString("id-ID", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })}` : ""}</span>
+                ) : (
+                  <span style={{ display: "inline-flex", alignItems: "center", gap: 5, padding: "5px 12px", borderRadius: 99, background: t.amberBg, border: `1px solid ${t.amberBd}`, color: t.amber, fontSize: 10.5, fontWeight: 800, letterSpacing: "0.06em", textTransform: "uppercase" }}>Draft</span>
+                )}
+                {dirty && <span style={{ fontSize: 11, color: t.lo, fontWeight: 600 }}>Ada perubahan belum tersimpan</span>}
+              </div>
+              {/* BARU (permintaan user - "ada konfirmasi pop up sebelum
+                  simpan dan finalisasi"): minta konfirmasi dulu sebelum
+                  benar2 menyimpan/finalisasi. */}
+              <button
+                onClick={() => { if (window.confirm("Simpan Form Pendapatan ini sebagai Draft?")) handleSave(false); }}
+                disabled={saving || !dirty || luarTemplateNoteRequired} className="v2btn-g"
+              ><Save size={13} />{saving ? "Menyimpan..." : "Simpan Draft"}</button>
+              <button
+                onClick={() => { if (window.confirm(`Yakin Finalisasi Form Pendapatan ${activeContext?.branch || ""} ini? Data tetap bisa diedit lagi nanti kalau diperlukan.`)) handleSave(true); }}
+                disabled={saving || luarTemplateNoteRequired} className="v2btn-p"
+              ><ShieldCheck size={13} />{saving ? "Menyimpan..." : "Simpan & Finalisasi"}</button>
             </FooterBar>
           )}
         </>
