@@ -1,7 +1,7 @@
 "use client";
 
 import ExcelFilter from "./ExcelFilter";
-import { useMemo, useState, useEffect, useRef, useCallback } from "react";
+import { Fragment, useMemo, useState, useEffect, useRef, useCallback } from "react";
 import { createPortal } from "react-dom";
 import supabase from "../../../lib/supabase";
 import { summarizePendapatan, MARGIN_ROWS } from "./PNL_FormPendapatanV2";
@@ -836,6 +836,12 @@ export default function PNLControlCenter({
       // tooltip ikut akurat (bukan cuma indikator hijau doang tapi
       // persennya masih 0%, yg bisa bikin bingung lagi).
       const pengFilledItemIds = new Map();
+      // BARU (permintaan user - "beda warna utk Draft vs Final" di export
+      // gambar): status Finalisasi Pengeluaran berlaku PER AREA (lihat
+      // tombol "Simpan & Finalisasi Area" di PNL_FormPengeluaranV2.jsx) -
+      // baris `pnl_pengeluaran_area_v2` (partner+branch+bulan) dipakai sbg
+      // representasi status finalisasi SELURUH Area itu.
+      const pengFinalizedKeys = new Set();
       if (isV2) {
         const year = Number(activeYear);
         const [{ data: depoRows }, { data: depoMcRows }, { data: dseRows }, { data: mcExp }, { data: depoExp }, { data: areaExp }, { data: regionExp }, { data: partnerExp }] = await Promise.all([
@@ -844,7 +850,7 @@ export default function PNLControlCenter({
           supabase.from("mf_dse_database").select("mc, branch").eq("is_revoked", false).not("mc", "is", null),
           supabase.from("pnl_pengeluaran_mc_v2").select("partner_name, mc, month, year, pengeluaran_data").eq("year", year),
           supabase.from("pnl_pengeluaran_depo_v2").select("depo_id, month, year, pengeluaran_data").eq("year", year),
-          supabase.from("pnl_pengeluaran_area_v2").select("partner_name, branch, month, year, pengeluaran_data").eq("year", year),
+          supabase.from("pnl_pengeluaran_area_v2").select("partner_name, branch, month, year, pengeluaran_data, is_finalized").eq("year", year),
           supabase.from("pnl_pengeluaran_region_v2").select("partner_name, region, month, year, pengeluaran_data").eq("year", year),
           supabase.from("pnl_pengeluaran_partner_v2").select("partner_name, month, year, pengeluaran_data").eq("year", year),
         ]);
@@ -871,7 +877,10 @@ export default function PNLControlCenter({
         };
         (mcExp || []).forEach((r) => mark(r.partner_name, mcToBranch[r.mc], r.month, r.year, filledIdsOf(r.pengeluaran_data)));
         (depoExp || []).forEach((r) => mark(depoToPartner[r.depo_id], depoToBranch[r.depo_id], r.month, r.year, filledIdsOf(r.pengeluaran_data)));
-        (areaExp || []).forEach((r) => mark(r.partner_name, r.branch, r.month, r.year, filledIdsOf(r.pengeluaran_data)));
+        (areaExp || []).forEach((r) => {
+          mark(r.partner_name, r.branch, r.month, r.year, filledIdsOf(r.pengeluaran_data));
+          if (r.is_finalized) pengFinalizedKeys.add(`${r.partner_name}|${r.branch}|${MONTHS[Number(r.month) - 1]}|${r.year}`);
+        });
         (regionExp || []).forEach((r) => {
           const ids = filledIdsOf(r.pengeluaran_data);
           (branchesOf[`${r.partner_name}|${r.region}`] || []).forEach((b) => mark(r.partner_name, b, r.month, r.year, ids));
@@ -887,10 +896,12 @@ export default function PNLControlCenter({
         const inc = summarizePendapatan(r), exp = summarizePengeluaran(r.pengeluaran_data);
         const hasQty = Object.values(r.pengeluaran_data || {}).some(v => Number(v?.qty) > 0);
         const monthName = MONTHS[Number(r.month) - 1];
-        const newIds = pengFilledItemIds.get(`${r.partner_name}|${r.branch}|${monthName}|${r.year}`);
+        const key = `${r.partner_name}|${r.branch}|${monthName}|${r.year}`;
+        const newIds = pengFilledItemIds.get(key);
         return { ...r, month: monthName, _pengFilledItemIds: newIds,
           _pendFilled: (inc.totalMargin + inc.luarTemplate) !== 0,
-          _pengFilled: exp.grandTotal !== 0 || hasQty || !!(newIds && newIds.size > 0) };
+          _pengFilled: exp.grandTotal !== 0 || hasQty || !!(newIds && newIds.size > 0),
+          _pengFinalized: pengFinalizedKeys.has(key) };
       }) : rawData;
       if (!error && data) {
         const map = {};
@@ -1050,16 +1061,42 @@ export default function PNLControlCenter({
     const key  = `${row.partner_name}|${row.branch_name}|${row.mpc_mp3 || ""}|${month}|${year}`;
     const item = statusMap[key];
     const fillInfo = getFillInfo(item, isV2);
-    if (!item) return { status: "EMPTY", notes: null, updatedAt: null, fillInfo };
+    if (!item) return { status: "EMPTY", notes: null, updatedAt: null, fillInfo, pendFilled: false, pengFilled: false, pendFinalized: false, pengFinalized: false };
 
     if (isV2) {
       const { _pendFilled: p, _pengFilled: e } = item;
-      if (!p && !e) return { status: "EMPTY", notes: null, updatedAt: null, fillInfo };
+      if (!p && !e) return { status: "EMPTY", notes: null, updatedAt: null, fillInfo, pendFilled: false, pengFilled: false, pendFinalized: false, pengFinalized: false };
+      // BARU (permintaan user - "pastikan yang belum difinalisasi di
+      // Control Center ditandai dengan baik, simpan sebelumnya belum
+      // menandai sebagai final, hanya menggunakan button ini"): status
+      // Finalisasi SUNGGUHAN (bukan cuma "ada isi") - Pendapatan dari
+      // kolom is_finalized pnl_reports_v2 (baris `item` ini sendiri),
+      // Pengeluaran dari status finalisasi Area (`_pengFinalized`,
+      // ditandai lewat tombol "Simpan & Finalisasi Area"). SEBELUMNYA
+      // status "FINALIZED" di Control Center cuma dicek dari "kedua form
+      // sudah ADA ISINYA" (p && e) - BUG: itu artinya data yg cuma
+      // "Simpan Draft" (belum pernah diklik tombol Finalisasi sama
+      // sekali) tetap kelihatan "FINALIZED" di Control Center, padahal
+      // user belum menekan tombol finalisasi apapun. Sekarang "FINALIZED"
+      // HANYA kalau kedua form benar2 sudah di-Finalisasi lewat
+      // tombolnya - kalau cuma ada isi (Draft) ttp ditandai "DRAFT"
+      // walau datanya sudah lengkap.
+      const pendFinalized = !!item.is_finalized;
+      const pengFinalized = !!item._pengFinalized;
+      const bothFinalized = p && e && pendFinalized && pengFinalized;
       return {
-        status:    p && e ? "FINALIZED" : "DRAFT",
-        notes:     p && e ? "Form Pendapatan & Form Pengeluaran sudah diisi." : p ? "Baru Form Pendapatan yang diisi." : "Baru Form Pengeluaran yang diisi.",
+        status:    bothFinalized ? "FINALIZED" : "DRAFT",
+        notes:     bothFinalized
+          ? "Form Pendapatan & Form Pengeluaran sudah di-Finalisasi."
+          : p && e
+            ? "Form Pendapatan & Form Pengeluaran sudah diisi, tapi belum di-Finalisasi."
+            : p
+              ? (pendFinalized ? "Form Pendapatan sudah di-Finalisasi, Form Pengeluaran belum diisi." : "Baru Form Pendapatan yang diisi (belum Finalisasi).")
+              : (pengFinalized ? "Form Pengeluaran sudah di-Finalisasi, Form Pendapatan belum diisi." : "Baru Form Pengeluaran yang diisi (belum Finalisasi)."),
         updatedAt: item.updated_at || null,
         fillInfo,
+        pendFilled: !!p, pengFilled: !!e,
+        pendFinalized, pengFinalized,
       };
     }
 
@@ -1083,14 +1120,14 @@ export default function PNLControlCenter({
       // sekali, partnerPortion = 0) maka tetap dianggap belum diisi (EMPTY).
       if (month === "Januari" || month === "Februari") {
         if (Math.abs(partnerPortion) < 1) {
-          return { status: "EMPTY", notes: null, updatedAt: null, fillInfo };
+          return { status: "EMPTY", notes: null, updatedAt: null, fillInfo, pendFilled: false, pengFilled: false, pendFinalized: false, pengFinalized: false };
         }
       }
       // Bulan lain: hanya anggap "SPM-only" bila total revenue tidak negatif
       // (nilai negatif = sudah ada input partner, jangan disembunyikan) dan
       // kontribusi partner ≤ 0.
       else if (gtr >= 0 && partnerPortion <= 0) {
-        return { status: "EMPTY", notes: null, updatedAt: null, fillInfo };
+        return { status: "EMPTY", notes: null, updatedAt: null, fillInfo, pendFilled: false, pengFilled: false, pendFinalized: false, pengFinalized: false };
       }
     }
 
@@ -1099,6 +1136,14 @@ export default function PNLControlCenter({
       notes:     item.validation_notes || null,
       updatedAt: item.finalized_at || item.updated_at || null,
       fillInfo,
+      // BARU (permintaan user - export gambar format tabel centang
+      // Income/Expense per bulan): V1 cuma 1 baris gabungan utk
+      // Pendapatan+Pengeluaran, jadi cek Income/Expense-nya dipisah lewat
+      // pendekatan terbaik yg ada - "ada isi apapun" dari status di atas
+      // dipakai utk kedua kolom (tidak sedetail V2 yg beneran pisah 2
+      // sumber data).
+      pendFilled: true, pengFilled: true,
+      pendFinalized: !!item.is_finalized, pengFinalized: !!item.is_finalized,
     };
   }, [statusMap, isV2]);
 
@@ -1471,128 +1516,100 @@ export default function PNLControlCenter({
           branch sesuai filter aktif, pakai fillInfo bulan aktif saat
           ini) supaya enak dibagikan, BUKAN screenshot tabel mentah yg
           ada sticky header/scroll horizontal. */}
-      <div ref={exportCaptureRef} style={{ position:"fixed", top:0, left:-99999, width:1900, background:"#FFFFFF", padding:32, fontFamily:`"DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif` }}>
-        {/* Header + 4 kartu ringkasan + progress bar SEBARIS (landscape) */}
-        <div style={{ display:"flex",alignItems:"flex-end",justifyContent:"space-between",marginBottom:20,gap:24 }}>
-          <div style={{ flexShrink:0 }}>
-            <div style={{ display:"flex",alignItems:"center",gap:8,marginBottom:4 }}>
-              <div style={{ height:18,width:3,borderRadius:2,background:"linear-gradient(180deg,#ED1C24 0%,#C6168D 100%)" }}/>
-              <div style={{ fontSize:10,fontWeight:700,letterSpacing:"0.16em",textTransform:"uppercase",color:"#ED1C24" }}>Laporan Tahun {activeYear}</div>
-            </div>
-            <h1 style={{ fontSize:26,fontWeight:800,letterSpacing:"-0.04em",color:"#0B0B0D",marginBottom:4, lineHeight:1.2 }}>PNL Control Center{isV2 ? " V2" : ""}</h1>
-            <p style={{ fontSize:13,color:"#6B7280" }}>
-              Progress pengisian {exportVisibleCols.length > 1
-                ? <>per bulan ({exportVisibleCols.map(c => c.month).join(", ")}) {activeYear}</>
-                : exportVisibleCols.length === 1
-                  ? <><strong style={{ color:"#0B0B0D" }}>{exportVisibleCols[0].month} {exportVisibleCols[0].year}</strong></>
-                  : <>(tidak ada bulan dipilih)</>
-              } · {rows.length} branch
-            </p>
-          </div>
-          <div style={{ display:"flex",gap:10,flexShrink:0 }}>
-            {[
-              { label:"Pencapaian", value:`${pct}%`, color:"#1A9E90" },
-              { label:isV2?"Lengkap":"Finalized", value:finalCells, color:"#1A9E90" },
-              { label:isV2?"Sebagian":"Draft", value:draftCells, color:"#C49A00" },
-              { label:"Kosong", value:emptyCells, color:"#6B7280" },
-            ].map(c => (
-              <div key={c.label} style={{ width:140,padding:"12px 14px",borderRadius:10,border:"1px solid #E5E7EB",background:"#FAFAFA" }}>
-                <div style={{ fontSize:9.5,fontWeight:700,letterSpacing:"0.06em",textTransform:"uppercase",color:"#6B7280",marginBottom:6,whiteSpace:"nowrap" }}>{c.label}</div>
-                <div style={{ fontSize:22,fontWeight:800,letterSpacing:"-0.03em",color:c.color,lineHeight:1.1 }}>{c.value}</div>
+      {/* FIX (permintaan user - kirim contoh gambar "STATUS PENGISIAN P&I":
+          layout "kartu per partner" di atas DIGANTI TOTAL jadi 1 TABEL
+          "Partner | Branch | per-bulan (Income/Expense centang) |
+          Progress%" persis contoh - header hitam, sel centang kotak
+          hitam-putih, nama Partner cuma tampil di baris PERTAMA tiap
+          grup (baris lain kolom Partner dikosongkan) spt contoh. */}
+      <div ref={exportCaptureRef} style={{ position:"fixed", top:0, left:-99999, width:"max-content", background:"#FFFFFF", padding:28, fontFamily:`"DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif` }}>
+        <div style={{ marginBottom:16 }}>
+          <div style={{ fontSize:22,fontWeight:800,letterSpacing:"-0.02em",color:"#0B0B0D" }}>STATUS PENGISIAN P&amp;L - SandraHub</div>
+          <div style={{ fontSize:12.5,color:"#6B7280",marginTop:3 }}>Data as of {new Date().toLocaleDateString("id-ID", { day:"2-digit", month:"short", year:"2-digit" }).replace(/\. /g, "-").replace(/\./g, "")}</div>
+          <div style={{ display:"flex", alignItems:"center", gap:16, marginTop:8 }}>
+            {[{ l:"Belum diisi", bg:"#FFFFFF", bd:"#0B0B0D" }, { l:"Draft (belum Finalisasi)", bg:"#D1D5DB", bd:"#9CA3AF" }, { l:"Final", bg:"#0B0B0D", bd:"#0B0B0D" }].map((x) => (
+              <div key={x.l} style={{ display:"flex", alignItems:"center", gap:5 }}>
+                <div style={{ width:12, height:12, borderRadius:2, border:`1.4px solid ${x.bd}`, background:x.bg }} />
+                <span style={{ fontSize:10.5, color:"#6B7280", fontWeight:600 }}>{x.l}</span>
               </div>
             ))}
           </div>
         </div>
-        <div style={{ marginBottom:24 }}>
-          <div style={{ display:"flex",justifyContent:"space-between",marginBottom:6 }}>
-            <span style={{ fontSize:12,fontWeight:600,color:"#374151" }}>Progress keseluruhan {activeYear}</span>
-            <span style={{ fontSize:12,fontWeight:700,color:"#0B0B0D" }}>{pct}%</span>
-          </div>
-          <div style={{ height:8,borderRadius:99,background:"#E5E7EB",overflow:"hidden" }}>
-            <div style={{ height:"100%",borderRadius:99,background:"linear-gradient(90deg,#32BCAD 0%,#1A9E90 100%)",width:`${pct}%` }}/>
-          </div>
-        </div>
-        {/* Grid 5 kolom, 1 KOTAK PER PARTNER (bukan per branch) - di
-            dalamnya daftar branch/area milik partner itu, masing2 dgn 2
-            bar (Pendapatan/Pengeluaran). Nama partner/branch pakai
-            whiteSpace normal (wrap bebas, BUKAN nowrap+ellipsis) krn
-            text-overflow:ellipsis sering ke-render glitch/terpotong di
-            html2canvas - wrap sampai selesai jauh lebih aman & teksnya
-            dijamin utuh ga kepotong. */}
-        {/* FIX ("malah kosong"): CSS column-count TERNYATA ga didukung
-            html2canvas dgn benar - kotaknya ke-capture tapi ISINYA kosong
-            (cuma border doang). Ganti pendekatan: bagi kartu partner ke 5
-            "kolom" lewat JS biasa (greedy bin-packing - kartu baru selalu
-            masuk ke kolom yg akumulasi tingginya PALING PENDEK saat itu,
-            diestimasi dari jumlah branch), lalu render sbg 5 flexbox
-            kolom biasa (plain block/flex layout, bukan trik CSS column) -
-            aman di-capture html2canvas & tetap rapi/rapat spt masonry. */}
-        {/* BARU (permintaan user - "pisahkan perbulannya juga" + "bisa
-            pilih bulan mana yang ingin di track"): 1 SECTION per bulan yg
-            dipilih di MonthPicker "Track" (exportSelectedKeys/
-            exportVisibleCols) - independen dari filter bulan tabel utama -
-            masing2 dgn grid-5-kolom partner sendiri & progress fillInfo
-            bulan itu. */}
-        {exportVisibleCols.map((col, vi) => {
-          const partnerGroups = Object.entries(
-            rows.reduce((acc, row) => {
-              (acc[row.partner_name] = acc[row.partner_name] || []).push(row);
-              return acc;
-            }, {})
-          ).map(([partnerName, branchRows]) => ({ partnerName, branchRows, estH: 44 + branchRows.length * 72 }));
-          const NCOL = 5;
-          const colBuckets = Array.from({ length: NCOL }, () => ({ items: [], h: 0 }));
-          partnerGroups.forEach((g) => {
-            const shortest = colBuckets.reduce((a, b) => (b.h < a.h ? b : a));
-            shortest.items.push(g);
-            shortest.h += g.estH + 12;
-          });
+        {(() => {
+          // Baris tabel dikelompokkan per Partner (berurutan spt `rows`)
+          // supaya nama Partner cuma ditulis sekali per grup, sisanya
+          // dikosongkan (persis contoh gambar user).
+          let prevPartner = null;
+          const EXP_CELL = { padding:"7px 10px", borderBottom:"1px solid #2A2A2E", borderRight:"1px solid #2A2A2E", textAlign:"center", verticalAlign:"middle" };
+          // BARU (permintaan user - "beda warna utk Draft vs Final"):
+          // "empty" = belum diisi (kotak kosong), "draft" = sudah diisi
+          // tapi belum di-Finalisasi (kotak abu-abu + centang abu-abu
+          // gelap), "final" = sudah Finalisasi (kotak hitam penuh +
+          // centang putih) - spt contoh gambar user tapi dgn 1 warna
+          // tambahan utk bedain draft/final.
+          const Check = ({ state }) => {
+            const isFinal = state === "final", isDraft = state === "draft";
+            return (
+              <div style={{ width:16, height:16, margin:"0 auto", borderRadius:3, border: `1.6px solid ${isFinal ? "#0B0B0D" : isDraft ? "#9CA3AF" : "#0B0B0D"}`, background: isFinal ? "#0B0B0D" : isDraft ? "#D1D5DB" : "#FFFFFF", display:"flex", alignItems:"center", justifyContent:"center" }}>
+                {isFinal && <svg width="9" height="9" viewBox="0 0 10 10"><path d="M1 5.2 L4 8 L9 1.5" stroke="#FFFFFF" strokeWidth="1.8" fill="none" strokeLinecap="round" strokeLinejoin="round" /></svg>}
+                {isDraft && <svg width="9" height="9" viewBox="0 0 10 10"><path d="M1 5.2 L4 8 L9 1.5" stroke="#4B5563" strokeWidth="1.8" fill="none" strokeLinecap="round" strokeLinejoin="round" /></svg>}
+              </div>
+            );
+          };
           return (
-            <div key={`${col.month}|${col.year}`} style={{ marginBottom: vi < exportVisibleCols.length - 1 ? 28 : 0 }}>
-              <div style={{ display:"flex",alignItems:"center",gap:8,marginBottom:12 }}>
-                <div style={{ height:14,width:3,borderRadius:2,background:"#ED1C24" }}/>
-                <div style={{ fontSize:14,fontWeight:800,color:"#0B0B0D" }}>{col.month} {col.year}</div>
-              </div>
-              <div style={{ display:"flex", gap:12, alignItems:"flex-start" }}>
-                {colBuckets.map((bucket, ci) => (
-                  <div key={ci} style={{ flex:1, display:"flex", flexDirection:"column", gap:12, minWidth:0 }}>
-                    {bucket.items.map(({ partnerName, branchRows }) => (
-                      <div key={partnerName} style={{ borderRadius:12,border:"1px solid #E5E7EB",background:"#FFFFFF",overflow:"hidden" }}>
-                        <div style={{ padding:"10px 12px",background:"#F6F7F9",borderBottom:"1px solid #E5E7EB" }}>
-                          <div style={{ fontSize:12,fontWeight:800,color:"#0B0B0D",lineHeight:1.35,whiteSpace:"normal",wordBreak:"break-word" }}>{partnerName}</div>
-                        </div>
-                        <div>
-                          {branchRows.map((row, bi) => {
-                            const fi = getStatusInfo(row, col.month, col.year).fillInfo;
-                            return (
-                              <div key={`${row.branch_name}|${row.mpc_mp3}`} style={{ padding:"9px 12px",borderBottom: bi < branchRows.length - 1 ? "1px solid #F0F0F2" : "none" }}>
-                                <div style={{ fontSize:10.5,fontWeight:700,color:"#374151",lineHeight:1.3,whiteSpace:"normal",wordBreak:"break-word",marginBottom:1 }}>{row.branch_name}</div>
-                                <div style={{ fontSize:9,color:"#9CA3AF",lineHeight:1.3,whiteSpace:"normal",wordBreak:"break-word",marginBottom:7 }}>{row.region}</div>
-                                <div style={{ display:"flex",justifyContent:"space-between",fontSize:9,color:"#6B7280",marginBottom:2 }}>
-                                  <span>Pendapatan</span><span style={{ fontWeight:700,color:"#374151" }}>{fi?.pendPct ?? 0}%</span>
-                                </div>
-                                <div style={{ height:5,borderRadius:3,background:"#EEF0F3",overflow:"hidden",marginBottom:6 }}>
-                                  <div style={{ height:"100%",width:`${Math.min(100,fi?.pendPct ?? 0)}%`,borderRadius:3,background:(fi?.pendPct??0)>=100?"#32BCAD":"#2DA8C9" }}/>
-                                </div>
-                                <div style={{ display:"flex",justifyContent:"space-between",fontSize:9,color:"#6B7280",marginBottom:2 }}>
-                                  <span>Pengeluaran</span><span style={{ fontWeight:700,color:"#374151" }}>{fi?.pengPct ?? 0}%</span>
-                                </div>
-                                <div style={{ height:5,borderRadius:3,background:"#EEF0F3",overflow:"hidden" }}>
-                                  <div style={{ height:"100%",width:`${Math.min(100,fi?.pengPct ?? 0)}%`,borderRadius:3,background:(fi?.pengPct??0)>=100?"#32BCAD":"#2DA8C9" }}/>
-                                </div>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                ))}
-              </div>
-            </div>
+            <table style={{ borderCollapse:"collapse", fontSize:12.5, background:"#FFFFFF" }}>
+              <thead>
+                <tr>
+                  <th colSpan={2} style={{ background:"#0B0B0D", border:"1px solid #2A2A2E" }} />
+                  {exportVisibleCols.map((col) => (
+                    <th key={`${col.month}|${col.year}`} colSpan={2} style={{ padding:"8px 14px", background:"#4C6FA8", color:"#FFFFFF", fontSize:13, fontWeight:700, border:"1px solid #2A2A2E", whiteSpace:"nowrap" }}>{col.month} {col.year}</th>
+                  ))}
+                  <th rowSpan={2} style={{ padding:"8px 16px", background:"#ED1C24", color:"#FFFFFF", fontSize:13, fontWeight:800, border:"1px solid #2A2A2E" }}>Progress</th>
+                </tr>
+                <tr>
+                  <th style={{ padding:"8px 16px", background:"#0B0B0D", color:"#FFFFFF", fontSize:11.5, fontWeight:700, border:"1px solid #2A2A2E", minWidth:220, textAlign:"left" }}>Partner</th>
+                  <th style={{ padding:"8px 16px", background:"#0B0B0D", color:"#FFFFFF", fontSize:11.5, fontWeight:700, border:"1px solid #2A2A2E", minWidth:170, textAlign:"left" }}>Branch</th>
+                  {exportVisibleCols.map((col) => (
+                    <Fragment key={`${col.month}|${col.year}-h`}>
+                      <th style={{ padding:"8px 12px", background:"#0B0B0D", color:"#FFFFFF", fontSize:11, fontWeight:700, border:"1px solid #2A2A2E", minWidth:64 }}>Income</th>
+                      <th style={{ padding:"8px 12px", background:"#0B0B0D", color:"#FFFFFF", fontSize:11, fontWeight:700, border:"1px solid #2A2A2E", minWidth:64 }}>Expense</th>
+                    </Fragment>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((row, ri) => {
+                  const showPartner = row.partner_name !== prevPartner;
+                  prevPartner = row.partner_name;
+                  let checkedCount = 0;
+                  const totalCount = exportVisibleCols.length * 2;
+                  const stateOf = (filled, finalized) => (!filled ? "empty" : finalized ? "final" : "draft");
+                  const cells = exportVisibleCols.map((col) => {
+                    const info = getStatusInfo(row, col.month, col.year);
+                    if (info.pendFilled) checkedCount += 1;
+                    if (info.pengFilled) checkedCount += 1;
+                    return { key: `${col.month}|${col.year}`, pend: stateOf(info.pendFilled, info.pendFinalized), peng: stateOf(info.pengFilled, info.pengFinalized) };
+                  });
+                  const pct = totalCount > 0 ? Math.round((checkedCount / totalCount) * 100) : 0;
+                  return (
+                    <tr key={`${row.partner_name}|${row.branch_name}|${row.mpc_mp3}|${ri}`}>
+                      <td style={{ padding:"7px 16px", borderBottom:"1px solid #E5E7EB", borderRight:"1px solid #E5E7EB", fontSize:12.5, fontWeight:700, color:"#0B0B0D", whiteSpace:"nowrap" }}>{showPartner ? row.partner_name : ""}</td>
+                      <td style={{ padding:"7px 16px", borderBottom:"1px solid #E5E7EB", borderRight:"1px solid #E5E7EB", fontSize:12.5, color:"#0B0B0D", whiteSpace:"nowrap" }}>{row.branch_name}</td>
+                      {cells.map((c) => (
+                        <Fragment key={c.key}>
+                          <td style={EXP_CELL}><Check state={c.pend} /></td>
+                          <td style={EXP_CELL}><Check state={c.peng} /></td>
+                        </Fragment>
+                      ))}
+                      <td style={{ padding:"7px 16px", borderBottom:"1px solid #E5E7EB", textAlign:"right", fontSize:12.5, fontWeight:700, color:"#0B0B0D", whiteSpace:"nowrap" }}>{pct}%</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
           );
-        })}
-        <div style={{ marginTop:18,fontSize:10,color:"#9CA3AF",textAlign:"right" }}>
+        })()}
+        <div style={{ marginTop:16, fontSize:10, color:"#9CA3AF", textAlign:"right" }}>
           Diekspor dari SandraHub · {new Date().toLocaleDateString("id-ID", { day:"numeric", month:"long", year:"numeric" })}
         </div>
       </div>
