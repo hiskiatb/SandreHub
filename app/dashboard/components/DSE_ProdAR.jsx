@@ -9030,8 +9030,33 @@ export default function DSE_ProdAR({ theme, profile, onBack, category = "dse", s
         const ws = buildXlsxSheet(head, body, moneyCols);
         XLSX.utils.book_append_sheet(wb, ws, cat.label);
       });
+      // BARU (permintaan user - "tambahkan satu sheet lagi qty & amount sp,
+      // jadi ada qtynya ada amountnya berdampingan misal qty 1 des, amount 1
+      // des"): sheet ke-6 KHUSUS SP - 2 kolom per hari (Qty lalu Amount)
+      // berdampingan, beda dari 5 sheet di atas yg 1 kolom per hari per
+      // kategori. Pakai data yg SAMA PERSIS (byCatCodeDate.qty_sp &
+      // byCatCodeDate.sp, sudah dihitung di loop fetch di atas) - tidak
+      // fetch ulang.
+      {
+        const qtyByCodeDate = byCatCodeDate.qty_sp;
+        const amtByCodeDate = byCatCodeDate.sp;
+        const pairedDayHeaders = dayHeaders.flatMap((h) => [`Qty ${h}`, `Amount ${h}`]);
+        const pairedHead = ["#", "ID DSE (IM3)", "ID DSE (3ID)", "Partner", "Region", "Area", "District", "Nama DSE", ...pairedDayHeaders, "Total Qty Periode", "Total Amount Periode (Rp)"];
+        const pairedBody = sortedCodes.map((code, i) => {
+          const m = metaByCode[code] || {};
+          const byQty = qtyByCodeDate[code] || {};
+          const byAmt = amtByCodeDate[code] || {};
+          const pairedValues = rangeDates.flatMap((dt) => [byQty[dt] || 0, byAmt[dt] || 0]);
+          const totalQty = rangeDates.reduce((s, dt) => s + (byQty[dt] || 0), 0);
+          const totalAmt = rangeDates.reduce((s, dt) => s + (byAmt[dt] || 0), 0);
+          return [i + 1, code, m.dse_code_3id || "", m.mdi || "", m.region || "", m.branch || "", m.mc || "", m.ds_name || "", ...pairedValues, totalQty, totalAmt];
+        });
+        const pairedNumericCols = Array.from({ length: pairedDayHeaders.length + 2 }, (_, i) => 8 + i); // kolom hari pertama s.d. 2 kolom Total
+        const wsPaired = buildXlsxSheet(pairedHead, pairedBody, pairedNumericCols);
+        XLSX.utils.book_append_sheet(wb, wsPaired, "Qty & Amount SP");
+      }
       XLSX.writeFile(wb, `DataHarian_DSE_${exportDailyFrom}_sd_${exportDailyTo}.xlsx`);
-      showToast(`Export selesai — 5 sheet (Qty SP/SP/FWA/Voucher/Saldo), ${grandRows} DSE, ${dayHeaders.length} kolom tanggal.`, "ok");
+      showToast(`Export selesai — 6 sheet (Qty SP/SP/FWA/Voucher/Saldo/Qty & Amount SP), ${grandRows} DSE, ${dayHeaders.length} kolom tanggal.`, "ok");
     } catch (e) {
       setExportProgress({ active: false, label: "", current: 0, total: 0 });
       showToast(e.message || "Gagal export data harian (pivot).", "error");
