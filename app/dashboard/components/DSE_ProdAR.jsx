@@ -614,13 +614,61 @@ function parseWorkbook(file, defaultMc) {
             catatan: col.catatan >= 0 ? String(line[col.catatan] ?? "").trim() || null : null,
           });
         }
-        resolve({ rows, errors, totalRows: rows.length });
+        // BARU (permintaan user - "buat agar log mulai sekarang tersimpan
+        // dengan baik untuk trace error"): akar masalah bug "penjualan SP
+        // kosong padahal sudah diisi" yg dilaporkan admin Pekanbaru
+        // ternyata ada di SINI — kalau header kolom di file Excel ga cocok
+        // SAMA PERSIS dgn salah satu alias di COLMAP (mis. "Nilai SP (Rp)"
+        // vs alias "nilai sp"), kolom itu dari dulu DIAM-DIAM dianggap 0
+        // utk SEMUA baris (lihat `col.nilai_sp >= 0 ? line[...] : 0` di
+        // atas) — ga ada error/warning sama sekali ke user. Sekarang
+        // kolom opsional yg headernya ga ketemu di file dikumpulkan di
+        // `missingCols` supaya UI bisa kasih peringatan jelas SEBELUM
+        // disimpan, bukan baru ketahuan belakangan dari data yg hilang.
+        const OPTIONAL_VALUE_COLS = ["qty_sp", "nilai_sp", "nilai_fwa", "qty_saldo", "nilai_saldo", "qty_voucher", "nilai_voucher", "ar_piutang"];
+        const missingCols = OPTIONAL_VALUE_COLS.filter((k) => col[k] < 0);
+        resolve({ rows, errors, totalRows: rows.length, missingCols });
       } catch (err) {
         resolve({ error: err.message || "Gagal membaca file." });
       }
     };
     reader.readAsArrayBuffer(file);
   });
+}
+
+// Label Indonesia utk tiap key kolom (dipakai di peringatan "kolom tidak
+// ditemukan" & di log error) - lihat COLMAP di atas utk alias headernya.
+const COL_LABELS = {
+  qty_sp: "Qty SP", nilai_sp: "Nilai SP", nilai_fwa: "Nilai FWA",
+  qty_saldo: "Qty Saldo", nilai_saldo: "Nilai Saldo",
+  qty_voucher: "Qty Voucher", nilai_voucher: "Nilai Voucher",
+  ar_piutang: "AR/Piutang",
+};
+
+// BARU (permintaan user - "buat agar log mulai sekarang tersimpan dengan
+// baik untuk trace error"): helper umum utk nyatet SEMUA kegagalan simpan
+// (bukan cuma ditampilin sekilas via showToast/setErrMsg lalu ilang kalau
+// di-refresh) ke tabel permanen `mf_app_error_log`, supaya kalau ada
+// laporan "data kosong lagi" kayak kasus Pekanbaru kemarin, ada jejak
+// konkret kapan/siapa/kenapa gagal - bukan cuma nebak dari data akhir.
+// Best-effort: kalau gagal nulis log-nya sendiri (mis. RLS/jaringan),
+// JANGAN sampai bikin alur simpan utama ikut gagal - cukup console.error.
+async function logAppError({ module, action, refCode, refDate, context, error, profile }) {
+  try {
+    await supabase.from("mf_app_error_log").insert({
+      user_id: profile?.id || null,
+      user_email: profile?.email || null,
+      module,
+      action,
+      ref_code: refCode || null,
+      ref_date: refDate || null,
+      context: context || null,
+      error_message: error?.message || String(error || "") || null,
+      error_detail: error ? { code: error.code, details: error.details, hint: error.hint } : null,
+    });
+  } catch (logErr) {
+    console.error("Gagal menulis mf_app_error_log:", logErr, "— error asli:", error);
+  }
 }
 
 // UPDATE (permintaan user - kirim screenshot loader "Running a command
@@ -973,6 +1021,7 @@ function DseHistoryModal({ t, dseCode, dse, initialTab, initialMonth, onClose, o
       setConfirmTyped("");
     } catch (e) {
       setErrMsg(e.message || "Gagal menghapus.");
+      logAppError({ module: "DSE_ProdAR", action: `confirmDelete.${confirmTarget?.kind}`, refCode: dseCode, refDate: confirmTarget?.tanggal, context: { confirmTarget }, error: e, profile });
     } finally {
       setDeleting(false);
     }
@@ -1025,6 +1074,7 @@ function DseHistoryModal({ t, dseCode, dse, initialTab, initialMonth, onClose, o
       setEditTanggal(null);
     } catch (e) {
       setErrMsg(e.message || "Gagal menyimpan perubahan.");
+      logAppError({ module: "DSE_ProdAR", action: "saveEdit", refCode: dseCode, refDate: row.tanggal, context: { kind, nilai: editDraft.nilai }, error: e, profile });
     } finally {
       setSavingTanggal(null);
     }
@@ -8037,6 +8087,7 @@ export default function DSE_ProdAR({ theme, profile, onBack, category = "dse", s
       return true;
     } catch (e) {
       showToast(e.message || "Gagal menyimpan.", "error");
+      logAppError({ module: "DSE_ProdAR", action: "handleSaveDse", refCode: code, refDate: entryDate, context: { opts }, error: e, profile });
       return false;
     } finally {
       setSavingCode(null);
@@ -9321,6 +9372,16 @@ export default function DSE_ProdAR({ theme, profile, onBack, category = "dse", s
   };
   const handleUpload = async () => {
     if (!staged || staged.error || !staged.rows?.length) return;
+    // BARU (permintaan user - trace error): kalau ada kolom nilai yg
+    // headernya ga ketemu di file (lihat parseWorkbook/missingCols), itu
+    // berarti kolom itu akan TERSIMPAN SEBAGAI 0 utk SEMUA baris yg
+    // diupload - ini akar masalah bug "penjualan SP kosong" sebelumnya.
+    // Wajib dikonfirmasi eksplisit dulu, jangan silent-zero lagi.
+    if (staged.missingCols?.length) {
+      const labels = staged.missingCols.map((k) => COL_LABELS[k] || k).join(", ");
+      const ok = window.confirm(`Kolom berikut TIDAK ditemukan di file "${staged.fileName}" dan akan tersimpan sebagai 0 untuk SEMUA baris:\n\n${labels}\n\nLanjutkan simpan? (Disarankan: Batalkan, lalu perbaiki nama header kolom di file Excel-nya dulu)`);
+      if (!ok) return;
+    }
     setUploading(true);
     try {
       const payload = staged.rows.map((r) => ({ ...r, uploaded_by: profile?.id || null, source_file: staged.fileName }));
@@ -9332,6 +9393,7 @@ export default function DSE_ProdAR({ theme, profile, onBack, category = "dse", s
       fetchRiwayat(1, search);
     } catch (e) {
       showToast(e.message || "Gagal menyimpan data.", "error");
+      logAppError({ module: "DSE_ProdAR", action: "handleUpload", context: { fileName: staged.fileName, rowCount: staged.rows.length, missingCols: staged.missingCols }, error: e, profile });
     } finally {
       setUploading(false);
     }
@@ -11825,6 +11887,14 @@ export default function DSE_ProdAR({ theme, profile, onBack, category = "dse", s
                       </div>
                       <button onClick={() => setStaged(null)} style={{ background: "none", border: "none", color: t.lo, cursor: "pointer", flexShrink: 0 }}><X size={15} /></button>
                     </div>
+                    {!staged.error && staged.missingCols?.length > 0 && (
+                      <div style={{ marginTop: 10, padding: "8px 10px", borderRadius: 8, border: `1px solid ${t.amberBd || t.redBg}`, background: t.amberBg || t.redBg, display: "flex", gap: 8, alignItems: "flex-start" }}>
+                        <AlertTriangle size={14} color={t.amber || t.red} style={{ flexShrink: 0, marginTop: 1 }} />
+                        <div style={{ fontSize: 12, color: t.amber || t.red, lineHeight: 1.5 }}>
+                          Kolom tidak ditemukan di file ini (akan tersimpan sebagai 0): <b>{staged.missingCols.map((k) => COL_LABELS[k] || k).join(", ")}</b>. Cek nama header di baris pertama file Excel-nya.
+                        </div>
+                      </div>
+                    )}
                   </div>
                 )}
                 {staged && !staged.error && staged.rows?.length > 0 && (

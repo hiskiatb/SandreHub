@@ -577,7 +577,14 @@ function Seg({ children, active, onClick, t }) {
 // tabel pnl_reports_v2 (REV = Margin Penjualan + Di Luar Template + Data
 // Provided, EXP = total Form Pengeluaran V2) dan "Export Detail Form"
 // memakai katalog item V2.
-export default function PNL_PivotSummary({ theme, activeYear, userRole, partnerName, variant = "v1", onOpenBranch }) {
+export default function PNL_PivotSummary({ theme, activeYear, userRole, partnerName, variant = "v1", onOpenBranch, allowedPartners = null }) {
+  // BARU (permintaan user - "admin_region harusnya bisa akses semua
+  // partner yang ada di region dia"): allowedPartners = daftar nama
+  // partner yg boleh dilihat role ini (dihitung dari masterData di
+  // page.jsx, difilter ke region milik admin_region), READ-ONLY, beda
+  // dari lockedPartner di bawah (yg mengunci ke SATU partner spesifik
+  // utk role MPX/admin_mc). null = tidak dibatasi (role lain spt SPM).
+  const allowedPartnerSet = allowedPartners ? new Set(allowedPartners) : null;
   const isV2 = variant === "v2";
   const d = theme === "dark";
   const t = tk(d);
@@ -629,6 +636,7 @@ export default function PNL_PivotSummary({ theme, activeYear, userRole, partnerN
           .select(`partner_name,branch,mpc_mp3,month,year,grand_total_revenue,grand_total_pengeluaran,is_finalized,expense_data,revenue_data,${EXPENSE_DETAIL_COLS.join(",")},${REVENUE_DETAIL_COLS.join(",")}`)
           .eq("year", activeYear);
         if (lockedPartner) query = query.eq("partner_name", lockedPartner);
+        else if (allowedPartnerSet) query = query.in("partner_name", [...allowedPartnerSet]);
         const { data, error: err } = await query;
         if (err) throw err;
         // V2: bulan angka (11) -> nama bulan, total REV/EXP dihitung dari isian form V2.
@@ -641,12 +649,13 @@ export default function PNL_PivotSummary({ theme, activeYear, userRole, partnerN
       } catch (e) { setError(e.message); }
       finally { setLoading(false); }
     })();
-  }, [activeYear, lockedPartner, isV2]);
+  }, [activeYear, lockedPartner, isV2, allowedPartners]);
 
   const rows = useMemo(() => {
     const map = {};
     raw.forEach(r => {
       if (lockedPartner && r.partner_name !== lockedPartner) return;
+      if (allowedPartnerSet && !allowedPartnerSet.has(r.partner_name)) return;
       const key = `${r.partner_name}|||${r.branch}|||${r.mpc_mp3}`;
       if (!map[key]) map[key] = { partner: r.partner_name, branch: r.branch, mpc: r.mpc_mp3, months: {} };
       map[key].months[r.month.toUpperCase()] = {
@@ -656,7 +665,7 @@ export default function PNL_PivotSummary({ theme, activeYear, userRole, partnerN
       };
     });
     return Object.values(map);
-  }, [raw, lockedPartner]);
+  }, [raw, lockedPartner, allowedPartners]);
 
   const opts = useMemo(() => {
     const ex = (skip) => rows.filter(r => Object.entries(filters).every(([col, sel]) => {

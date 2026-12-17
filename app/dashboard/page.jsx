@@ -776,6 +776,23 @@ export default function DashboardPage() {
   const isAdminLevel = hasAnyRole(profile, ["admin_partner", "admin_circle", "admin_region"]);
   const isAdminPartnerRole = hasRole(profile, "admin_partner");
   const isAdminRegionRole  = hasRole(profile, "admin_region");
+  // BARU (permintaan user 2026-12-16 - "harusnya bisa dia [admin_region]
+  // bisa akses semua partner yang ada di region dia, termasuk dse prod &
+  // ar"): sebelumnya admin_region sengaja DITUTUP total dari menu PNL
+  // (lihat komentar "admin_circle/admin_region TETAP read-only..." di
+  // bawah & komentar REVERT di sidebar) krn scope-nya lintas-partner,
+  // bukan 1 partner spesifik spt admin_partner - PnlPickerPrompt/canPnl
+  // dirancang utk kunci 1 Partner. Sekarang dibuka lagi KHUSUS ke 3 menu
+  // yg memang didesain utk tampilan multi-partner (Laporan P&L/summary-v2,
+  // PNL Control Center, Pivot P&L Summary - BUKAN tab isi Pendapatan/
+  // Pengeluaran V2 yg masih butuh 1 Partner+Area terkunci), READ-ONLY,
+  // dan DIBATASI hanya ke region milik admin_region sendiri (bukan semua
+  // Sumatera) - region admin_region disimpan di profiles.partner_name,
+  // bisa >1 dipisah koma (sama persis pola regionFilter PayoutTracker.jsx).
+  const adminRegionOwnRegions = useMemo(() => {
+    if (!isAdminRegionRole) return null;
+    return String(profile?.partner_name || "").split(",").map(s => s.trim().toUpperCase()).filter(Boolean);
+  }, [isAdminRegionRole, profile?.partner_name]);
   const isIOHAny    = IOH_ROLES.has(profile?.role);
   const isSFM       = SFM_ROLES.has(profile?.role);
   const canMfts     = isSPM || isIOHAny || isSFM;
@@ -1098,7 +1115,11 @@ export default function DashboardPage() {
 
   const filteredPartners = useMemo(() => {
     let list = masterData;
-    if (iohLockedRegion) list = list.filter(i => i.region === iohLockedRegion);
+    // BARU (permintaan user - scope admin_region ke region sendiri):
+    // dicek PALING DULU, sebelum iohLockedRegion/activeRegion, krn ini
+    // kuncian role (tidak boleh ditembus ganti filter Region manual).
+    if (adminRegionOwnRegions) list = list.filter(i => adminRegionOwnRegions.includes(String(i.region || "").toUpperCase()));
+    else if (iohLockedRegion) list = list.filter(i => i.region === iohLockedRegion);
     // BARU (permintaan user - "setelah pilih salah satu partner di
     // central ... harusnya tetap bisa semua partner yang ada"): begitu
     // sudah ada Partner terpilih, activeRegion jadi LABEL turunan dari
@@ -1109,7 +1130,7 @@ export default function DashboardPage() {
     // menyempitkan daftar Partner SEBELUM ada partner yang dipilih.
     else if (!activePartner && activeRegion !== "SUMATERA") list = list.filter(i => i.region === activeRegion);
     return [...new Set(list.map(i => i.partner_name))];
-  }, [masterData, activeRegion, iohLockedRegion, activePartner]);
+  }, [masterData, activeRegion, iohLockedRegion, activePartner, adminRegionOwnRegions]);
 
   // FIX (bugreport user - akun multi-role admin_partner+admin_region
   // "nyangkut" selamanya di layar PnlPickerPrompt walau Partner+Area
@@ -1527,7 +1548,7 @@ export default function DashboardPage() {
                       sini - sekarang DITUTUP lagi dari UI (bukan cuma RLS),
                       HANYA admin_partner (+ isMPX/isSPM, audiens asli modul
                       ini) yg boleh akses MDI P&L Report V2. */}
-                  {(isSPM || isMpxPnlV2Allowed || isAdminPartnerRole) && (
+                  {(isSPM || isMpxPnlV2Allowed || isAdminPartnerRole || isAdminRegionRole) && (
                     <>
                       <div style={{ display: "flex", alignItems: "center", gap: 2 }}>
                         <button onClick={() => navigate("pnl-mpx-v2")} className={`snav${(view === "pnl-mpx-v2" || PNL_MPX_V2_VIEWS.has(view)) ? " active" : ""}`} style={{ flex: 1 }}>
@@ -1856,7 +1877,7 @@ export default function DashboardPage() {
                       sekarang disamakan). */}
                   {/* REVERT (permintaan user - admin_area & admin_region
                       TIDAK BOLEH akses PNL V2 dari UI, hanya admin_partner). */}
-                  {(isSPM || isMpxPnlV2Allowed || isAdminPartnerRole) && (
+                  {(isSPM || isMpxPnlV2Allowed || isAdminPartnerRole || isAdminRegionRole) && (
                     <DashCard icon={<PieChart size={20} />} title="MDI P&L Report"
                       desc="Laporan Pendapatan & Pengeluaran per Partner MDI."
                       tag="Baru" active={true} onClick={() => navigate("pnl-mpx-v2")} t={t} d={d}
@@ -2092,7 +2113,7 @@ export default function DashboardPage() {
                 <button className="back-btn" onClick={() => navigate("pnl-mpx-v2")} style={{ marginBottom: 22 }}><ChevronLeft size={15} /> Kembali ke MDI P&amp;L Report</button>
                 <PNLControlCenter
                   variant="v2"
-                  theme={theme} masterData={masterData} activeYear={activeYear} activeMonth={activeMonth}
+                  theme={theme} masterData={adminRegionOwnRegions ? masterData.filter(m => adminRegionOwnRegions.includes(String(m.region || "").toUpperCase())) : masterData} activeYear={activeYear} activeMonth={activeMonth}
                   userRole={profile?.role}
                   onOpenBranch={p => { setActivePartner(p.partner_name); setActiveBranch(p.branch_name); setActiveType(p.mpc_mp3); setActiveMonth(p.month); setView("summary-v2"); }}
                 />
@@ -2103,7 +2124,7 @@ export default function DashboardPage() {
             {view === "pivot-summary-v2" && (isSPM || isAdminPartnerRole || isAdminRegionRole) && (
               <motion.div key="ps2" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ duration: 0.18 }}>
                 <button className="back-btn" onClick={() => navigate("pnl-mpx-v2")} style={{ marginBottom: 22 }}><ChevronLeft size={15} /> Kembali ke MDI P&amp;L Report</button>
-                <PNLPivotSummary variant="v2" theme={theme} activeYear={activeYear} userRole={profile?.role} partnerName={null} onOpenBranch={p => { setActivePartner(p.partner_name); setActiveBranch(p.branch_name); setActiveType(p.mpc_mp3); setActiveMonth(p.month); setView("summary-v2"); }} />
+                <PNLPivotSummary variant="v2" theme={theme} activeYear={activeYear} userRole={profile?.role} partnerName={null} allowedPartners={adminRegionOwnRegions ? filteredPartners : null} onOpenBranch={p => { setActivePartner(p.partner_name); setActiveBranch(p.branch_name); setActiveType(p.mpc_mp3); setActiveMonth(p.month); setView("summary-v2"); }} />
               </motion.div>
             )}
 
@@ -2345,7 +2366,7 @@ export default function DashboardPage() {
             {/* ── Landing "MPX P&L Report V2" — 3 modul yang sama dgn V1 ── */}
             {/* REVERT (permintaan user - admin_area & admin_region TIDAK
                 BOLEH akses view PNL V2, hanya admin_partner). */}
-            {view === "pnl-mpx-v2" && (isSPM || isMpxPnlV2Allowed || isAdminPartnerRole) && (
+            {view === "pnl-mpx-v2" && (isSPM || isMpxPnlV2Allowed || isAdminPartnerRole || isAdminRegionRole) && (
               <motion.div key="pnl-mpx-v2" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ duration: 0.18 }}>
                 <div style={{ borderRadius: 12, border: `1px solid ${t.line}`, background: t.surface, boxShadow: t.shadowSm, overflow: "hidden" }}>
                   <div style={{ padding: "24px 28px" }}>
