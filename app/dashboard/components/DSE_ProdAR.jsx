@@ -8925,13 +8925,26 @@ export default function DSE_ProdAR({ theme, profile, onBack, category = "dse", s
       // angka spt sebelumnya) - fetch-nya TETAP 1x jalan saja (sama
       // persis pola chunked+batched+paginated yg sudah teruji), cuma
       // hasilnya di-split ke 4 map sekaligus.
+      // BARU (permintaan user - "khusus utk Desember dan seterusnya saat
+      // tarik daily ada qty dan amount by dailynya"): sheet "Qty SP"
+      // ditambahkan di export pivot ini (sebelumnya pivot ini CUMA nilai
+      // Rp - SP/FWA/Voucher/Saldo - qty_sp sama sekali tidak ditarik).
+      // Qty SP baru dicatat PER HARI mulai Desember 2026
+      // (QTY_SP_MANDATORY_START_DATE) - utk tanggal sebelum itu kolomnya
+      // otomatis 0 (data historisnya memang tidak ada per-hari, cuma ada
+      // total bulanan di mf_dse_qty_sp_monthly_override - override itu
+      // SENGAJA TIDAK diikutkan di sini, beda dari handleExportDailyRange
+      // di atas, krn disini formatnya 1-kolom-per-hari & user cuma minta
+      // utk Desember dst). Ditaruh PALING AWAL (sebelum sheet nilai Rp)
+      // sesuai urutan yg diminta ("ada qty dan amount").
       const CATS = [
+        { key: "qty_sp", label: "Qty SP", field: "qty_sp" },
         { key: "sp", label: "SP", field: "nilai_sp" },
         { key: "fwa", label: "FWA", field: "nilai_fwa" },
         { key: "voucher", label: "Voucher", field: "nilai_voucher" },
         { key: "saldo", label: "Saldo", field: "nilai_saldo" },
       ];
-      const byCatCodeDate = { sp: {}, fwa: {}, voucher: {}, saldo: {} };
+      const byCatCodeDate = { qty_sp: {}, sp: {}, fwa: {}, voucher: {}, saldo: {} };
       setExportProgress({ active: true, label: "Mengambil data harian...", current: 0, total: rangeDates.length, rows: 0 });
       const chunksList = [];
       for (let i = 0; i < codes.length; i += CHUNK) chunksList.push(codes.slice(i, i + CHUNK));
@@ -8943,7 +8956,7 @@ export default function DSE_ProdAR({ theme, profile, onBack, category = "dse", s
           let rows = [];
           while (true) {
             const { data: prodPage, error: e2 } = await supabase.from("mf_dse_prod_ar")
-              .select("dse_code, tanggal, nilai_sp, nilai_fwa, nilai_voucher, nilai_saldo")
+              .select("dse_code, tanggal, qty_sp, nilai_sp, nilai_fwa, nilai_voucher, nilai_saldo")
               .in("dse_code", chunk).eq("tanggal", dt)
               .range(pf, pf + PAGE - 1);
             if (e2) throw e2;
@@ -9018,7 +9031,7 @@ export default function DSE_ProdAR({ theme, profile, onBack, category = "dse", s
         XLSX.utils.book_append_sheet(wb, ws, cat.label);
       });
       XLSX.writeFile(wb, `DataHarian_DSE_${exportDailyFrom}_sd_${exportDailyTo}.xlsx`);
-      showToast(`Export selesai — 4 sheet (SP/FWA/Voucher/Saldo), ${grandRows} DSE, ${dayHeaders.length} kolom tanggal.`, "ok");
+      showToast(`Export selesai — 5 sheet (Qty SP/SP/FWA/Voucher/Saldo), ${grandRows} DSE, ${dayHeaders.length} kolom tanggal.`, "ok");
     } catch (e) {
       setExportProgress({ active: false, label: "", current: 0, total: 0 });
       showToast(e.message || "Gagal export data harian (pivot).", "error");
