@@ -57,7 +57,7 @@ import {
   Pencil, Save, ListChecks, History, Database, Trash2,
   Users, UserCheck, UserX, Ticket, CircleDollarSign, Clock, Router,
   SlidersHorizontal, Crown, Medal, MapPin, ArrowUpDown, Plus, RotateCcw, Copy, Printer, EyeOff, Eye, Minus, Layers, GitCompare,
-  FileImage, FileText,
+  FileImage, FileText, CalendarX, CalendarDays,
 } from "lucide-react";
 
 const FONT = `"DM Sans",-apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",system-ui,sans-serif`;
@@ -6941,6 +6941,89 @@ export default function DSE_ProdAR({ theme, profile, onBack, category = "dse", s
   // null lagi otomatis lewat useEffect auto-dismiss di bawah (2.6 detik,
   // sama persis durasi di app/promotor/page.jsx).
   const [dseSaveSuccess, setDseSaveSuccess] = useState(null);
+
+  // ── BARU: konfirmasi "Hari ini tidak ada penjualan" ──────────────────────
+  // Permintaan user (dari feedback partner di WA): kalau suatu hari memang
+  // benar2 nihil penjualan, District cukup menekan 1 tombol utk menandainya,
+  // tidak perlu bikin baris penjualan bernilai 0 untuk setiap DSE.
+  // PENTING: tanda ini HANYA memengaruhi STATUS PENGISIAN di Control Center -
+  // tidak menyimpan angka apa pun & tidak pernah masuk total penjualan.
+  // Kalau nanti ternyata ada penjualan dan mulai diisi, data penjualan yg
+  // menang (tanda ini otomatis diabaikan) - lihat DSE_ControlCenter.
+  const [noSalesMark, setNoSalesMark] = useState(null);   // baris mf_dse_no_sales utk MC+tanggal aktif
+  const [noSalesBusy, setNoSalesBusy] = useState(false);
+  const [noSalesConfirm, setNoSalesConfirm] = useState(null); // "mark" | "unmark" | null
+  const [noSalesDone, setNoSalesDone] = useState(null);   // data utk overlay animasi sukses
+
+  // District yg sedang aktif di layar entri. Diambil dari daftar DSE yg
+  // SEDANG tampil: kalau semuanya milik 1 District, berarti scope-nya jelas
+  // & tombol boleh dipakai. Kalau tampilannya gabungan >1 District (mis.
+  // SPM belum memilih District), tombol dinonaktifkan supaya tidak salah
+  // menandai District yg mana.
+  const entryMcList = useMemo(() => [...new Set((dseList || []).map((dd) => dd.mc).filter(Boolean))], [dseList]);
+  const activeEntryMc = entryMcList.length === 1 ? entryMcList[0] : "";
+
+  // Apakah tanggal ini sudah ada penjualan betulan (nilai > 0)? Kalau ada,
+  // tombol "tidak ada penjualan" tidak relevan lagi.
+  const hasSalesToday = useMemo(
+    () => Object.values(entries || {}).some((e) => (fRaw(e?.nilai_sp) + fRaw(e?.nilai_fwa) + fRaw(e?.nilai_voucher) + fRaw(e?.nilai_saldo)) > 0),
+    [entries]
+  );
+
+  // Muat tanda "tidak ada penjualan" utk District + tanggal yg sedang aktif.
+  useEffect(() => {
+    if (!activeEntryMc || !entryDate || isRangeMode) { setNoSalesMark(null); return; }
+    let cancelled = false;
+    (async () => {
+      const { data, error } = await supabase
+        .from("mf_dse_no_sales").select("*")
+        .eq("mc", activeEntryMc).eq("tanggal", entryDate).maybeSingle();
+      if (cancelled) return;
+      // error (mis. tabel belum dibuat) -> anggap belum ditandai, jangan
+      // bikin halaman entri ikut rusak.
+      setNoSalesMark(error ? null : (data || null));
+    })();
+    return () => { cancelled = true; };
+  }, [activeEntryMc, entryDate, isRangeMode]);
+
+  const doMarkNoSales = async () => {
+    if (!activeEntryMc || !entryDate || noSalesBusy) return;
+    setNoSalesBusy(true);
+    try {
+      const { data, error } = await supabase.from("mf_dse_no_sales").insert({
+        mc: activeEntryMc,
+        tanggal: entryDate,
+        confirmed_by: profile?.id || null,
+        confirmed_by_name: profile?.full_name || profile?.username || null,
+      }).select().maybeSingle();
+      if (error) throw error;
+      setNoSalesMark(data || { mc: activeEntryMc, tanggal: entryDate });
+      setNoSalesConfirm(null);
+      playDseSuccessTone();
+      setNoSalesDone({ mc: activeEntryMc, tanggal: entryDate });
+    } catch (e) {
+      showToast(e.message || "Gagal menandai tidak ada penjualan.", "error");
+      logAppError({ module: "DSE_ProdAR", action: "doMarkNoSales", context: { mc: activeEntryMc, tanggal: entryDate }, error: e, profile });
+    } finally {
+      setNoSalesBusy(false);
+    }
+  };
+
+  const doUnmarkNoSales = async () => {
+    if (!activeEntryMc || !entryDate || noSalesBusy) return;
+    setNoSalesBusy(true);
+    try {
+      const { error } = await supabase.from("mf_dse_no_sales").delete().eq("mc", activeEntryMc).eq("tanggal", entryDate);
+      if (error) throw error;
+      setNoSalesMark(null);
+      setNoSalesConfirm(null);
+      showToast("Tanda \"tidak ada penjualan\" dibatalkan.", "ok");
+    } catch (e) {
+      showToast(e.message || "Gagal membatalkan tanda.", "error");
+    } finally {
+      setNoSalesBusy(false);
+    }
+  };
   // FIX (laporan user - "kadang datanya tidak tersimpan"): loadDseAndEntries
   // (efek di bawah) nge-reload ulang `entries`/`dirty` dari DB tiap kali
   // filter (Region/Branch/Partner/District) atau tanggal entri berubah -
@@ -10107,6 +10190,87 @@ export default function DSE_ProdAR({ theme, profile, onBack, category = "dse", s
           Disimpan" (9900), krn sekarang popup TIDAK auto-close pas Simpan
           (lihat perubahan renderSaveButton) jadi overlay ini harus tetap
           kelihatan nimpa popup yg masih kebuka. */}
+      {/* Popup konfirmasi "Tidak Ada Penjualan" - sengaja 2 langkah (tombol
+          lalu popup) supaya tidak terklik tidak sengaja, & isinya menjelaskan
+          dampaknya dgn gamblang: hanya status pengisian, bukan angka. */}
+      {noSalesConfirm && typeof document !== "undefined" && createPortal(
+        <div style={{ position: "fixed", inset: 0, zIndex: 9950, background: "rgba(15,23,32,0.55)", display: "flex", alignItems: "center", justifyContent: "center", padding: 16 }}
+          onClick={(ev) => { if (ev.target === ev.currentTarget && !noSalesBusy) setNoSalesConfirm(null); }}>
+          <div style={{ width: "100%", maxWidth: 380, background: t.card, borderRadius: 20, padding: "22px 22px 18px", boxShadow: "0 30px 80px rgba(15,23,32,0.3)", fontFamily: FONT, animation: "dseSuccessPop .34s cubic-bezier(.19,1.28,.32,1.02) both" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 11, marginBottom: 12 }}>
+              <div style={{ width: 42, height: 42, borderRadius: 13, background: noSalesConfirm === "mark" ? t.blueBg : t.redBg, display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
+                {noSalesConfirm === "mark" ? <CalendarX size={20} color={t.blue} /> : <X size={20} color={t.red} />}
+              </div>
+              <div style={{ minWidth: 0 }}>
+                <div style={{ fontSize: 15.5, fontWeight: 800, color: t.hi }}>
+                  {noSalesConfirm === "mark" ? "Konfirmasi tidak ada penjualan?" : "Batalkan tanda ini?"}
+                </div>
+                <div style={{ fontSize: 12, color: t.mid, marginTop: 2 }}>{activeEntryMc} &middot; {entryDate}</div>
+              </div>
+            </div>
+            <div style={{ fontSize: 12.5, color: t.mid, lineHeight: 1.6, background: t.sub, border: `1px solid ${t.line}`, borderRadius: 12, padding: "11px 13px" }}>
+              {noSalesConfirm === "mark" ? (
+                <>
+                  Kamu menyatakan bahwa pada tanggal ini District tersebut <b style={{ color: t.hi }}>memang tidak ada penjualan sama sekali</b>.
+                  <div style={{ marginTop: 8 }}>
+                    <div>&bull; Hanya memengaruhi <b style={{ color: t.hi }}>status pengisian</b> di Control Center.</div>
+                    <div>&bull; <b style={{ color: t.hi }}>Tidak</b> menyimpan atau mengubah angka penjualan apa pun.</div>
+                    <div>&bull; Kalau ternyata ada penjualan, tinggal isi seperti biasa &mdash; hitungannya otomatis kembali ke jumlah DSE yang mengisi.</div>
+                  </div>
+                </>
+              ) : (
+                <>Tanda &quot;tidak ada penjualan&quot; untuk tanggal ini akan dihapus, sehingga kembali terhitung <b style={{ color: t.hi }}>belum mengisi</b> di Control Center.</>
+              )}
+            </div>
+            <div style={{ display: "flex", gap: 9, marginTop: 16 }}>
+              <button onClick={() => setNoSalesConfirm(null)} disabled={noSalesBusy}
+                style={{ flex: 1, height: 40, borderRadius: 10, border: `1px solid ${t.inputBd}`, background: t.inputBg, color: t.mid, fontSize: 13, fontWeight: 700, cursor: "pointer", fontFamily: FONT }}>
+                Batal
+              </button>
+              <button onClick={() => (noSalesConfirm === "mark" ? doMarkNoSales() : doUnmarkNoSales())} disabled={noSalesBusy}
+                style={{ flex: 1, height: 40, borderRadius: 10, border: "none", background: noSalesConfirm === "mark" ? t.blue : t.red, color: "#fff", fontSize: 13, fontWeight: 800, cursor: noSalesBusy ? "default" : "pointer", fontFamily: FONT, opacity: noSalesBusy ? 0.7 : 1 }}>
+                {noSalesBusy ? "Memproses..." : noSalesConfirm === "mark" ? "Ya, Konfirmasi" : "Ya, Batalkan"}
+              </button>
+            </div>
+          </div>
+        </div>,
+        document.body
+      )}
+
+      {/* Overlay animasi sukses - pola & keyframes sama persis dgn overlay
+          "Data Tersimpan" supaya bahasa visualnya konsisten. */}
+      {noSalesDone && typeof document !== "undefined" && createPortal(
+        <div onClick={() => setNoSalesDone(null)}
+          style={{ position: "fixed", inset: 0, zIndex: 9960, background: "rgba(15,23,32,0.55)", display: "flex", alignItems: "center", justifyContent: "center", padding: 16, fontFamily: FONT }}>
+          <div style={{ width: "100%", maxWidth: 320, background: "#FFFFFF", borderRadius: 26, padding: "22px 24px 24px", display: "flex", flexDirection: "column", alignItems: "center", textAlign: "center", boxShadow: "0 30px 80px rgba(23,24,28,0.28)", animation: "dseSuccessPop .52s cubic-bezier(.19,1.28,.32,1.02) both" }}>
+            <div style={{ position: "relative", width: 96, height: 96, flexShrink: 0 }}>
+              <div style={{ position: "absolute", inset: 6, borderRadius: "50%", background: "radial-gradient(circle, rgba(37,99,235,0.2), transparent 72%)", animation: "dseSuccessGlow 1s ease-out .05s both" }} />
+              <div style={{ position: "relative" }}><DseSuccessLottieIcon /></div>
+            </div>
+            <div style={{ fontSize: 17.5, fontWeight: 800, letterSpacing: "-0.02em", color: "#17181C", animation: "dseSuccessUp .32s .5s both" }}>Terkonfirmasi</div>
+            <div style={{ fontSize: 12.5, fontWeight: 600, color: "#2563EB", marginTop: 3, animation: "dseSuccessUp .32s .53s both" }}>Tidak ada penjualan hari ini</div>
+            <div style={{ width: "100%", display: "flex", flexDirection: "column", gap: 6, marginTop: 14, animation: "dseSuccessUp .32s .56s both" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 7, padding: "8px 11px", borderRadius: 11, background: "#F2F3F5" }}>
+                <MapPin size={12} color="#5B6472" style={{ flexShrink: 0 }} />
+                <span style={{ fontSize: 12.5, fontWeight: 800, color: "#17181C", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", textAlign: "left", flex: 1 }}>{noSalesDone.mc}</span>
+              </div>
+              <div style={{ display: "flex", alignItems: "center", gap: 7, padding: "8px 11px", borderRadius: 11, background: "#F2F3F5" }}>
+                <CalendarDays size={12} color="#5B6472" style={{ flexShrink: 0 }} />
+                <span style={{ fontSize: 12.5, fontWeight: 800, color: "#17181C", textAlign: "left", flex: 1 }}>{noSalesDone.tanggal}</span>
+              </div>
+            </div>
+            <div style={{ fontSize: 11, color: "#5B6472", marginTop: 12, lineHeight: 1.5, animation: "dseSuccessUp .32s .6s both" }}>
+              Status pengisian hari ini sudah terhitung. Angka penjualan tidak berubah.
+            </div>
+            <button onClick={() => setNoSalesDone(null)}
+              style={{ marginTop: 14, width: "100%", height: 40, borderRadius: 11, border: "none", background: "#17181C", color: "#fff", fontSize: 13, fontWeight: 700, cursor: "pointer", fontFamily: FONT, animation: "dseSuccessUp .32s .64s both" }}>
+              Selesai
+            </button>
+          </div>
+        </div>,
+        document.body
+      )}
+
       {dseSaveSuccess && (
         <div style={{ position: "fixed", inset: 0, zIndex: 9950, background: "rgba(17,18,22,0.38)", backdropFilter: "blur(10px)", WebkitBackdropFilter: "blur(10px)", display: "flex", alignItems: "center", justifyContent: "center", padding: 26 }}>
           {/* UPDATE (permintaan user - "perbaiki tampilan ini agar menjadi
@@ -10732,6 +10896,27 @@ export default function DSE_ProdAR({ theme, profile, onBack, category = "dse", s
               <RefreshCw size={14} className={loadingDse ? "spin" : ""} />
               {width >= 480 && "Refresh"}
             </button>
+            {/* BARU (permintaan user - dari feedback partner): kalau hari itu
+                memang NIHIL penjualan, District cukup menandainya lewat tombol
+                ini - tidak perlu lagi bikin baris bernilai 0 untuk tiap DSE.
+                Tanda ini HANYA mengubah status pengisian di Control Center,
+                tidak menyimpan angka apa pun. Tombol disembunyikan kalau
+                tanggal itu memang sudah ada penjualan (tidak relevan lagi). */}
+            {!isRangeMode && !hasSalesToday && (
+              noSalesMark ? (
+                <button onClick={() => setNoSalesConfirm("unmark")} disabled={noSalesBusy}
+                  title="Tanggal ini sudah ditandai tidak ada penjualan - klik untuk membatalkan"
+                  style={{ display: "flex", alignItems: "center", gap: 7, height: 38, padding: "0 13px", borderRadius: 9, border: `1px solid ${t.blue}55`, background: t.blueBg, color: t.blue, fontSize: 12.5, fontWeight: 700, cursor: noSalesBusy ? "default" : "pointer", fontFamily: FONT, whiteSpace: "nowrap", flexShrink: 0, opacity: noSalesBusy ? 0.6 : 1 }}>
+                  <Check size={14} /> Ditandai: Tidak Ada Penjualan
+                </button>
+              ) : (
+                <button onClick={() => setNoSalesConfirm("mark")} disabled={!activeEntryMc || noSalesBusy}
+                  title={activeEntryMc ? "Tandai bahwa hari ini memang tidak ada penjualan sama sekali" : "Pilih satu District dulu untuk memakai tombol ini"}
+                  style={{ display: "flex", alignItems: "center", gap: 7, height: 38, padding: "0 13px", borderRadius: 9, border: `1px solid ${t.inputBd}`, background: t.inputBg, color: t.mid, fontSize: 12.5, fontWeight: 700, cursor: !activeEntryMc || noSalesBusy ? "default" : "pointer", fontFamily: FONT, whiteSpace: "nowrap", flexShrink: 0, opacity: !activeEntryMc || noSalesBusy ? 0.5 : 1 }}>
+                  <CalendarX size={14} /> Tidak Ada Penjualan
+                </button>
+              )
+            )}
             {!isRangeMode && dirtyCount > 0 && (
               <button onClick={handleSaveAllDirty} style={{ display: "flex", alignItems: "center", gap: 7, height: 38, padding: "0 16px", borderRadius: 9, border: "none", background: t.teal, color: "#fff", fontSize: 13, fontWeight: 700, cursor: "pointer", flexShrink: 0 }}>
                 <Save size={14} /> Simpan Semua ({dirtyCount})
