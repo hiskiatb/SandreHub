@@ -470,7 +470,13 @@
             </div>
         </div>
 
-        <button id="btnSimulateApprove" class="btn-link-sm" style="background: #ffc107; color: #000!important; margin-bottom: 20px; position: relative; z-index: 11;">⚙️ Mode Simulasi: Langsung Setujui (Auto-Sign)</button>
+        <!-- [SandraHub] Pilih cara tanda tangan: tunggu persetujuan lewat email, atau tempel TTD manual sendiri -->
+        <div id="ttdChoice" style="display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; margin-bottom: 20px; position: relative; z-index: 11;">
+            <button id="btnTtdEmail" class="btn-link-sm" style="background: var(--ioh-teal); color: #fff!important; padding: 12px 22px;">📧 Lanjutkan TTD via Email</button>
+            <button id="btnTtdManual" class="btn-link-sm" style="background: #ffc107; color: #000!important; padding: 12px 22px;">✍️ Apply Tanda Tangan Manual</button>
+        </div>
+        <p id="ttdChoiceInfo" style="display: none; font-size: 13px; color: #6c757d; margin: -8px 0 20px; position: relative; z-index: 11;"></p>
+        <button id="btnSimulateApprove" style="display: none;"></button>
         <button id="btnProceedToBlast" class="btn-blast-main" style="display: none; padding: 18px; font-size: 16px;">🚀 Lanjut Blast Email</button>
     </div>
 
@@ -1848,6 +1854,7 @@
             document.getElementById('loadingAnim').style.display = 'block';
             document.getElementById('successAnim').style.display = 'none';
             document.getElementById('rejectedAnim').style.display = 'none';
+            resetPilihanTtd(); // [SandraHub]
 
             saveSessionState();
             
@@ -1910,14 +1917,75 @@
             }, 5000);
         }
 
-        document.getElementById('btnSimulateApprove').addEventListener('click', async function() {
+        // [SandraHub] Dua pilihan tanda tangan.
+        // 1) "Lanjutkan TTD via Email": tetap menunggu penandatangan menyetujui lewat link di email (status dicek tiap 5 detik).
+        // 2) "Apply Tanda Tangan Manual": pengguna sendiri menempel TTD penandatangan ke semua surat tanpa menunggu email.
+        //    Dikerjakan per 10 surat supaya tidak melewati batas waktu server.
+        function resetPilihanTtd() {
+            const box = document.getElementById('ttdChoice');
+            if (!box) return;
+            box.style.display = 'flex';
+            ['btnTtdEmail', 'btnTtdManual'].forEach(id => { const b = document.getElementById(id); b.style.display = ''; b.style.pointerEvents = 'auto'; b.style.opacity = '1'; });
+            document.getElementById('btnTtdEmail').innerText = '📧 Lanjutkan TTD via Email';
+            document.getElementById('btnTtdManual').innerText = '✍️ Apply Tanda Tangan Manual';
+            document.getElementById('ttdChoiceInfo').style.display = 'none';
+        }
+
+        document.getElementById('btnTtdEmail').addEventListener('click', function() {
+            this.style.display = 'none';
+            const info = document.getElementById('ttdChoiceInfo');
+            info.innerHTML = '📧 Menunggu penandatangan menyetujui lewat link di email. Halaman ini akan otomatis lanjut ke <b>Siap Dikirim</b> setelah disetujui.<br>Tidak bisa menunggu? Klik <b>Apply Tanda Tangan Manual</b>.';
+            info.style.display = 'block';
+            if (!isApproved) startPollingApproval();
+        });
+
+        document.getElementById('btnTtdManual').addEventListener('click', async function() {
             const btn = this;
-            btn.innerText = "⚙️ Sedang Menyelesaikan Proses...";
-            btn.style.pointerEvents = "none";
+            const signer = (document.getElementById('lblSignerInfo').innerText || 'penandatangan').trim();
+            const jumlah = (hasilGenerateLengkap && hasilGenerateLengkap.length) || 0;
+            if (!confirm(`Tempel tanda tangan ${signer} ke ${jumlah} surat sekarang, tanpa menunggu persetujuan lewat email?`)) return;
+
+            document.getElementById('btnTtdEmail').style.display = 'none';
+            document.getElementById('ttdChoiceInfo').style.display = 'none';
+            btn.style.pointerEvents = 'none';
+            btn.style.opacity = '0.8';
+            if (approvalPollingInterval) clearInterval(approvalPollingInterval);
+            const lbl = document.getElementById('statusTextLoader');
+
+            const kirim = async (offset) => {
+                const JEDA = [0, 3000, 8000, 15000];
+                let errAkhir = null;
+                for (const j of JEDA) {
+                    if (j) await new Promise(r => setTimeout(r, j));
+                    try {
+                        const r = await fetch('/api/apply-ttd', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ batch_id: currentBatchId, offset, limit: 10 }) });
+                        const d = await r.json().catch(() => ({}));
+                        if (r.ok && d.success) return d;
+                        errAkhir = new Error(d.error || ('HTTP ' + r.status));
+                        if (r.status === 400 || r.status === 401 || r.status === 403) break;
+                    } catch (e) { errAkhir = e; }
+                }
+                throw errAkhir || new Error('Gagal terhubung ke server');
+            };
+
             try {
-                await fetch(`/approve-document?batch_id=${currentBatchId}`);
+                let offset = 0, total = jumlah || 1;
+                while (true) {
+                    btn.innerText = `✍️ Menempel tanda tangan... (${Math.min(offset, total)} dari ${total})`;
+                    lbl.innerText = `Menempel tanda tangan ke surat... (${Math.min(offset, total)} dari ${total})`;
+                    const d = await kirim(offset);
+                    total = d.total; offset = d.done;
+                    if (d.selesai) break;
+                }
+                lbl.innerText = 'Tanda tangan berhasil ditempel.';
+                document.getElementById('ttdChoice').style.display = 'none';
                 triggerApprovalSuccess();
-            } catch (err) { alert("Sistem simulasi setuju otomatis gagal berjalan."); }
+            } catch (err) {
+                alert('Gagal menempel tanda tangan manual: ' + (err && err.message ? err.message : err) + '\n\nKlik "Apply Tanda Tangan Manual" lagi untuk melanjutkan.');
+                resetPilihanTtd();
+                lbl.innerText = 'Mengecek Status Tanda Tangan...';
+                if (!isApproved) startPollingApproval();
+            }
         });
 
         function triggerApprovalSuccess() {
@@ -1934,6 +2002,8 @@
 
             document.getElementById('btnProceedToBlast').style.display = 'block';
             document.getElementById('btnSimulateApprove').style.display = 'none';
+            const pilihTtd = document.getElementById('ttdChoice'); if (pilihTtd) pilihTtd.style.display = 'none'; // [SandraHub]
+            const infoTtd = document.getElementById('ttdChoiceInfo'); if (infoTtd) infoTtd.style.display = 'none';
 
             setActionButtonsLock(false);
             saveSessionState();
