@@ -1622,23 +1622,22 @@
             const mitraGagal = []; // [SandraHub] daftar mitra yang PDF-nya gagal dibuat
             let pesanErrorServer = ""; // [SandraHub] alasan gagal pertama dari server
             const batchSize = 5; // Kirim 5 data sekaligus per request ke Vercel (bisa diubah 3-10)
-            for (let i = 0; i < dataRekan.length; i += batchSize) {
-                const kelompokData = dataRekan.slice(i, i + batchSize);
-                const progressData = Math.min(i + batchSize, dataRekan.length);
-                
-                // Update teks tombol agar Anda tahu prosesnya tidak macet
-                btn.innerText = `Sedang Membuat File PDF... (${progressData} dari ${dataRekan.length})`;
-                
-                // Siapkan data payload untuk request batch ini
+            // [SandraHub] Kelompok yang masih gagal setelah 4x percobaan dikumpulkan lalu dicoba sekali lagi
+            // di akhir (putaran kedua, setelah jeda 20 detik). Baru yang tetap gagal dilaporkan ke pengguna.
+            const prosesKelompok = async (kelompokData, label, putaranAkhir) => {
                 const payload = {
                     ...basePayload,
                     batch_id: batchIdUtama, // Kirim batch_id ke backend
                     data_rekan: kelompokData // KIRIM 5 DATA DALAM ARRAY
                 };
-
+                const catatGagal = (pesan) => {
+                    if (!putaranAkhir) return;
+                    if (!pesanErrorServer) pesanErrorServer = pesan;
+                    adaError = true;
+                    mitraGagal.push(...kelompokData.map(d => d.partner_name || d.id));
+                };
                 try {
-                    // [SandraHub] Batas waktu 100 detik per kelompok + 1x coba ulang otomatis, supaya
-                    // satu kelompok yang macet tidak membuat tombol berputar selamanya.
+                    // Batas waktu 100 detik per percobaan, supaya satu kelompok yang macet tidak membuat tombol berputar selamanya.
                     const kirimKelompok = async () => {
                         const ctrl = new AbortController();
                         const timer = setTimeout(() => ctrl.abort(), 100000);
@@ -1651,13 +1650,20 @@
                             });
                         } finally { clearTimeout(timer); }
                     };
-                    let response;
-                    try { response = await kirimKelompok(); } catch (e) { response = null; }
-                    if (!response || !response.ok) {
-                        btn.innerText = `Mengulang kelompok ${progressData} dari ${dataRekan.length}...`;
-                        response = await kirimKelompok();
+                    // Coba sampai 4x dengan jeda makin lama (3, 8, 15 detik): koneksi yang putus sesaat
+                    // ("Failed to fetch") atau server yang sibuk biasanya pulih dalam beberapa detik.
+                    const JEDA_ULANG = [3000, 8000, 15000];
+                    let response = null, errTerakhir = null;
+                    for (let coba = 0; coba <= JEDA_ULANG.length; coba++) {
+                        if (coba > 0) {
+                            btn.innerText = `Mengulang kelompok ${label} (percobaan ${coba + 1})...`;
+                            await new Promise(r => setTimeout(r, JEDA_ULANG[coba - 1]));
+                        }
+                        try { response = await kirimKelompok(); errTerakhir = null; } catch (e) { response = null; errTerakhir = e; }
+                        if (response && (response.ok || response.status === 400 || response.status === 401 || response.status === 403)) break;
                     }
-                    
+                    if (!response) throw errTerakhir || new Error("Failed to fetch");
+
                     if (response.ok) {
                         const result = await response.json();
                         // Gabungkan hasil sukses ke array penampung
@@ -1666,20 +1672,34 @@
                         } else if (result.success && result.data) {
                             hasilGenerateSemua.push(...result.data);
                         }
-                    } else {
-                        console.error("Gagal pada batch:", i, "Status:", response.status);
-                        if (!pesanErrorServer) { // [SandraHub] simpan alasan dari server supaya bisa dilihat pengguna
-                            let t = ""; try { t = await response.text(); try { t = JSON.parse(t).error || t; } catch (e) {} } catch (e) {}
-                            pesanErrorServer = `HTTP ${response.status}${t ? ": " + String(t).slice(0, 300) : ""}`;
-                        }
-                        adaError = true;
-                        mitraGagal.push(...kelompokData.map(d => d.partner_name || d.id)); // [SandraHub]
+                        return true;
                     }
+                    console.error("Gagal pada kelompok:", label, "Status:", response.status);
+                    let t = ""; try { t = await response.text(); try { t = JSON.parse(t).error || t; } catch (e) {} } catch (e) {}
+                    catatGagal(`HTTP ${response.status}${t ? ": " + String(t).slice(0, 300) : ""}`);
+                    return false;
                 } catch (error) {
-                    console.error("Koneksi terputus pada batch:", i, error);
-                    if (!pesanErrorServer) pesanErrorServer = (error && error.name === "AbortError") ? "Server tidak merespons dalam 100 detik" : String(error && error.message || error); // [SandraHub]
-                    adaError = true;
-                    mitraGagal.push(...kelompokData.map(d => d.partner_name || d.id)); // [SandraHub]
+                    console.error("Koneksi terputus pada kelompok:", label, error);
+                    catatGagal((error && error.name === "AbortError") ? "Server tidak merespons dalam 100 detik" : String(error && error.message || error));
+                    return false;
+                }
+            };
+
+            const kelompokTertunda = [];
+            for (let i = 0; i < dataRekan.length; i += batchSize) {
+                const kelompokData = dataRekan.slice(i, i + batchSize);
+                const progressData = Math.min(i + batchSize, dataRekan.length);
+                // Update teks tombol agar Anda tahu prosesnya tidak macet
+                btn.innerText = `Sedang Membuat File PDF... (${progressData} dari ${dataRekan.length})`;
+                const ok = await prosesKelompok(kelompokData, `${progressData} dari ${dataRekan.length}`, false);
+                if (!ok) kelompokTertunda.push(kelompokData);
+            }
+            if (kelompokTertunda.length) {
+                btn.innerText = `Menunggu 20 detik sebelum mengulang ${kelompokTertunda.length} kelompok yang gagal...`;
+                await new Promise(r => setTimeout(r, 20000));
+                for (let k = 0; k < kelompokTertunda.length; k++) {
+                    btn.innerText = `Mengulang kelompok yang gagal (${k + 1} dari ${kelompokTertunda.length})...`;
+                    await prosesKelompok(kelompokTertunda[k], `ulang ${k + 1} dari ${kelompokTertunda.length}`, true);
                 }
             }
 
