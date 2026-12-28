@@ -1620,6 +1620,7 @@
 
             // 2. Lakukan looping data rekan dengan BATCH (Kelompok)
             const mitraGagal = []; // [SandraHub] daftar mitra yang PDF-nya gagal dibuat
+            let pesanErrorServer = ""; // [SandraHub] alasan gagal pertama dari server
             const batchSize = 5; // Kirim 5 data sekaligus per request ke Vercel (bisa diubah 3-10)
             for (let i = 0; i < dataRekan.length; i += batchSize) {
                 const kelompokData = dataRekan.slice(i, i + batchSize);
@@ -1667,11 +1668,16 @@
                         }
                     } else {
                         console.error("Gagal pada batch:", i, "Status:", response.status);
+                        if (!pesanErrorServer) { // [SandraHub] simpan alasan dari server supaya bisa dilihat pengguna
+                            let t = ""; try { t = await response.text(); try { t = JSON.parse(t).error || t; } catch (e) {} } catch (e) {}
+                            pesanErrorServer = `HTTP ${response.status}${t ? ": " + String(t).slice(0, 300) : ""}`;
+                        }
                         adaError = true;
                         mitraGagal.push(...kelompokData.map(d => d.partner_name || d.id)); // [SandraHub]
                     }
                 } catch (error) {
                     console.error("Koneksi terputus pada batch:", i, error);
+                    if (!pesanErrorServer) pesanErrorServer = (error && error.name === "AbortError") ? "Server tidak merespons dalam 100 detik" : String(error && error.message || error); // [SandraHub]
                     adaError = true;
                     mitraGagal.push(...kelompokData.map(d => d.partner_name || d.id)); // [SandraHub]
                 }
@@ -1694,6 +1700,7 @@
 
                 let successMsg = "✅ Selesai! Berhasil membuat " + hasilGenerateLengkap.length + " Surat.";
                 if (adaError) successMsg += " (Beberapa data mungkin gagal diproses)";
+                if (pesanErrorServer) successMsg += "<br><small style='color:#721c24;'>Detail: " + String(pesanErrorServer).replace(/</g, "&lt;") + "</small>"; // [SandraHub]
                 if (mitraGagal.length) successMsg += "<br><br><span style='color:#721c24;'>❌ <b>" + mitraGagal.length + " surat gagal dibuat</b> (server tidak merespons / error). Pilih ulang mitra ini lalu klik Buat Ulang Surat:</span><ul style='text-align:left;font-size:12px;max-height:150px;overflow:auto;'>" + mitraGagal.map(n => "<li>" + String(n).replace(/</g, "&lt;") + "</li>").join("") + "</ul>"; // [SandraHub]
                 showCustomAlert(successMsg);
 
@@ -1735,7 +1742,7 @@
                 setActionButtonsLock(true);
                 saveSessionState();
             } else {
-                alert("Gagal membuat surat. Terjadi kesalahan pada server atau jaringan.");
+                alert("Gagal membuat surat. Terjadi kesalahan pada server atau jaringan." + (pesanErrorServer ? "\n\nDetail: " + pesanErrorServer : ""));
                 btn.innerText = appMode === 'NEW_TEMP' ? "Generate Surat Baru" : "Buat Surat Sekarang";
                 btn.style.pointerEvents = "auto";
                 btn.style.opacity = "1";
