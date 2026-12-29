@@ -72,8 +72,7 @@ const SLA_STEPS = {
 };
 const slaText = (isAg) => SLA_STEPS[isAg?"agency":"partner"].map(x=>x.sla).join("/");
 
-// Accrual Agency: kategori yang tidak di-accrue & agency yang dikecualikan
-const ACCRUAL_SKIP_PROG   = ["SALARYUUCK","THR","INCENTIVEMEUGANG"];
+// Accrual Agency: agency yang dikecualikan
 const ACCRUAL_SKIP_AGENCY = ["ADHITAMA MITRA NUSANTARA"];
 
 function unique(arr) { return [...new Set(arr.filter(v => v != null && v !== ""))]; }
@@ -1894,7 +1893,7 @@ function DashScreen(props) {
         <ForecastTab rows={viewPartnerRaw||[]} w={w} t={t} showToast={showToast}/>
       ) : isAcc ? (
         <Card t={t} pad={false} style={{marginBottom:14}}>
-          <CardHead title="Accrual · Agency Prepaid" accent={C.yellow} sub="Submission checklist, missing list & accrual estimate · all Agency rows for the selected year" t={t}/>
+          <CardHead title="Accrual · Agency Prepaid" accent={C.yellow} sub="Claimed vs not-claimed summary (accrual), submission checklist & missing list · all Agency rows for the selected year" t={t}/>
           <AccrualTab rows={viewAgencyRaw||[]} region={canPickRegion ? (regionView||"") : (regionFilter||"")} w={w} t={t} showToast={showToast}/>
         </Card>
       ) : isYtd ? (
@@ -1941,38 +1940,6 @@ function rowMonthKey(r) {
   return d ? d.getFullYear()*100 + d.getMonth() + 1 : monthKey(v);
 }
 const stripCat = (s) => String(s||"").toUpperCase().replace(/[^A-Z0-9]/g,"");
-
-// Accrual Agency: actual per Agency × Program Type × bulan; bulan kosong = rata-rata bulan terisi
-// (kecuali kategori non-accrual), agency pengecualian di-skip.
-function computeAccrual(rows) {
-  const skipAg = ACCRUAL_SKIP_AGENCY.map(normalizeName);
-  const groups = {}; const monthSet = new Set();
-  rows.forEach(r=>{
-    const mk = rowMonthKey(r); if (!mk) return;
-    const ag = gstr(r,["agency name"]); if (!ag) return;
-    monthSet.add(mk);
-    const na = normalizeName(ag);
-    if (skipAg.some(x=>na.includes(x))) return;
-    const prog = gstr(r,["program type","programtype"]) || "—";
-    const key = ag+"\x00"+prog;
-    if (!groups[key]) groups[key] = { agency:ag, prog, act:{} };
-    groups[key].act[mk] = (groups[key].act[mk]||0) + gnum(r,["amount"]);
-  });
-  const months = [...monthSet].sort((a,b)=>a-b);
-  const tot = {}; months.forEach(m=>{ tot[m]={act:0,est:0}; });
-  const list = Object.values(groups).map(g=>{
-    const filled = Object.keys(g.act).map(Number);
-    const avg = filled.length ? filled.reduce((s,m)=>s+g.act[m],0)/filled.length : 0;
-    const noAccrue = ACCRUAL_SKIP_PROG.includes(stripCat(g.prog));
-    const cells = {}; let act=0, est=0;
-    months.forEach(m=>{
-      if (g.act[m]!=null) { cells[m]={v:g.act[m],est:false}; act+=g.act[m]; tot[m].act+=g.act[m]; }
-      else if (!noAccrue && avg) { cells[m]={v:avg,est:true}; est+=avg; tot[m].est+=avg; }
-    });
-    return { ...g, cells, act, est, noAccrue };
-  }).sort((a,b)=>a.agency.localeCompare(b.agency)||a.prog.localeCompare(b.prog));
-  return { months, list, tot };
-}
 
 // Header sticky: background harus solid (bukan rgba) dan di atas sel body, supaya baris yang di-scroll tidak tembus
 const thS = (t, left) => ({position:"sticky",top:0,zIndex:3,fontSize:12,letterSpacing:"0.01em",color:t.muted,fontWeight:600,background:t.surf2,padding:"8px 9px",textAlign:left?"left":"right",borderBottom:`1.5px solid ${t.line2}`,whiteSpace:"nowrap"});
@@ -3453,7 +3420,6 @@ function AccrualTab({ rows, region, w, t, showToast }) {
   const [year, setYear] = useYear(years);
   const yearRows = useMemo(()=>rows.filter(r=>rowYear(r)===year),[rows,year]);
   const ck = useMemo(()=>computeChecklist(rows, year),[rows,year]);
-  const acc = useMemo(()=>computeAccrual(yearRows),[yearRows]);
   const [sort, setSort] = useState({ col:"agency", dir:"asc" });
   const missing = useMemo(()=>{
     const m = sort.dir==="asc"?1:-1;
@@ -3471,8 +3437,12 @@ function AccrualTab({ rows, region, w, t, showToast }) {
   return (
     <div style={{padding:18}}>
       <div style={{display:"flex",alignItems:"center",gap:10,flexWrap:"wrap",marginBottom:10}}>
-        <span style={{fontWeight:700,fontSize:14,color:t.ink}}>Submission checklist</span>
+        <span style={{fontSize:12,color:t.muted}}>Year</span>
         <YearSelect years={years} value={year} onChange={setYear} t={t}/>
+      </div>
+      <AccrualSummary rows={yearRows} year={year} region={region||"All Sumatera"} w={w} t={t} showToast={showToast}/>
+      <div style={{display:"flex",alignItems:"center",gap:10,flexWrap:"wrap",marginBottom:10}}>
+        <span style={{fontWeight:700,fontSize:14,color:t.ink}}>Submission checklist</span>
         <span style={{display:"inline-flex",alignItems:"center",gap:6,padding:"3px 10px",borderRadius:99,background:ck.missing.length?t.badBg:t.goodBg,color:ck.missing.length?t.badDark:t.goodDark,fontWeight:700,fontSize:12}}>{ck.missing.length?`${ck.missing.length} missing`:"Nothing missing"}</span>
       </div>
       <div style={{fontSize:12,color:t.muted,lineHeight:1.55,marginBottom:10,maxWidth:"90ch"}}>
@@ -3517,77 +3487,227 @@ function AccrualTab({ rows, region, w, t, showToast }) {
           </table>
         </div>
       )}
-      <AccrualEstimate acc={acc} year={year} region={region||"All Sumatera"} w={w} t={t} showToast={showToast}/>
     </div>
   );
 }
 
-function AccrualEstimate({ acc, year, region, w, t, showToast }) {
-  const [allMonths, setAllMonths] = useState(false);
-  if (!acc || !acc.list.length || !acc.months.length) return <EmptyNote t={t}>No agency data for {year}</EmptyNote>;
-  const months = allMonths ? acc.months : acc.months.slice(-4);
-  const rowTotal = (g) => months.reduce((a,m)=>a+(g.cells[m]?.v||0),0);
+/* ── Accrual Summary (Agency): claimed vs not claimed per Agency × Entity × Payment Type ──
+   Aturan Saila (2026-12-29):
+   • Claimed  = invoice sudah masuk Coupa → tanggal Invoice Submission terisi ATAU status Payment Process / PAID.
+   • Not claimed = masuk accrual; nominal = rata-rata bulan yang sudah claimed (grup yang sama).
+   • Monthly (SALARY, INCENTIVE, + FWA): bulan kosong sejak bulan pertama grup s.d. bulan terakhir = not claimed.
+     Non-monthly: hanya bulan yang ada barisnya.                                                        */
+const ACC_MONTHLY = Object.keys(ACCRUAL_SCHEDULE).filter(k=>ACCRUAL_SCHEDULE[k]==="monthly");
+const accCategory = (prog) => ACC_MONTHLY.includes(stripCat(prog)) ? "Monthly" : "Non-monthly";
+const ACC_PROG_ORDER = ["SALARY","INCENTIVE","SALARYFWA","INCENTIVEFWA"];
+const accProgOrd = (p) => { const i = ACC_PROG_ORDER.indexOf(stripCat(p)); return i<0 ? 99 : i; };
+function isClaimedRow(r) {
+  const s = rowStatus(r);
+  if (isPaidStatus(s) || isProcessStatus(s)) return true;
+  return !blankCell(gcell(r,H_INV_COUPA,null)) || !blankCell(gcell(r,H_INV,null));
+}
+function computeClaimSummary(rows, year) {
+  const skipAg = ACCRUAL_SKIP_AGENCY.map(normalizeName);
+  const now = new Date(), cy = now.getFullYear();
+  const groups = {}; let maxM = 0;
+  rows.forEach(r=>{
+    const mk = rowMonthKey(r); if (!mk || Math.floor(mk/100)!==year) return;
+    const agency = gstr(r,["agency name"]); if (!agency) return;
+    if (skipAg.some(x=>normalizeName(agency).includes(x))) return;
+    const m = mk%100; maxM = Math.max(maxM, m);
+    const entity = gstr(r,["entity"]) || "—";
+    const prog = gstr(r,["program type","programtype"]) || "—";
+    const key = [agency,entity,prog].join("\x00");
+    const g = groups[key] = groups[key] || { agency, entity, prog, cat:accCategory(prog), m:{} };
+    const c = g.m[m] = g.m[m] || { c:0, u:0, nc:0, nu:0 };
+    const amt = gnum(r,["amount"]);
+    if (isClaimedRow(r)) { c.c += amt; c.nc++; } else { c.u += amt; c.nu++; }
+  });
+  const last = year<cy ? 12 : year===cy ? Math.max(now.getMonth(), maxM) : maxM;
+  const months = []; for (let m=1; m<=last; m++) months.push(m);
+  const list = Object.values(groups).map(g=>{
+    const ms = Object.keys(g.m).map(Number);
+    const first = ms.length ? Math.min(...ms) : 13;
+    const claimedMs = ms.filter(m=>g.m[m].nu===0 && g.m[m].c>0);
+    const avg = claimedMs.length ? claimedMs.reduce((s,m)=>s+g.m[m].c,0)/claimedMs.length : 0;
+    const cells = {};
+    months.forEach(m=>{
+      const x = g.m[m];
+      if (x && x.nu===0) cells[m] = { s:"c", v:x.c };
+      else if (x) cells[m] = { s:"n", v: avg || x.u };
+      else if (g.cat==="Monthly" && m>=first) cells[m] = { s:"n", v:avg };
+    });
+    return { ...g, cells };
+  }).sort((a,b)=>a.agency.localeCompare(b.agency) || a.entity.localeCompare(b.entity)
+    || (a.cat===b.cat?0:a.cat==="Monthly"?-1:1)
+    || accProgOrd(a.prog) - accProgOrd(b.prog)
+    || a.prog.localeCompare(b.prog));
+  return { months, list };
+}
+
+function AccrualSummary({ rows, year, region, w, t, showToast }) {
+  const data = useMemo(()=>computeClaimSummary(rows, year),[rows,year]);
+  const [f, setF] = useState({ agency:[], entity:[], prog:[], cat:[], from:1, to:12, status:"all" });
+  const opt = useMemo(()=>{
+    const u = (k) => [...new Set(data.list.map(g=>g[k]))].sort();
+    return { agency:u("agency"), entity:u("entity"), prog:u("prog"), cat:["Monthly","Non-monthly"] };
+  },[data]);
+  const lastM = data.months.length ? data.months[data.months.length-1] : 12;
+  const from = Math.min(f.from, lastM), to = Math.max(from, Math.min(f.to, lastM));
+  const months = data.months.filter(m=>m>=from && m<=to);
+  const view = useMemo(()=>data.list.map(g=>{
+    let nN=0, est=0, cl=0;
+    months.forEach(m=>{ const c=g.cells[m]; if (!c) return; if (c.s==="n") { nN++; est+=c.v; } else cl+=c.v; });
+    return { ...g, nN, est, cl, tot:est+cl };
+  }).filter(g=>
+    (!f.agency.length || f.agency.includes(g.agency)) && (!f.entity.length || f.entity.includes(g.entity)) &&
+    (!f.prog.length || f.prog.includes(g.prog)) && (!f.cat.length || f.cat.includes(g.cat)) &&
+    (f.status==="all" || (f.status==="n" ? g.nN>0 : g.nN===0 && g.cl>0))
+  ),[data,months,f]);
+  const foot = useMemo(()=>{
+    const per = {}; months.forEach(m=>{ per[m]={ n:0, v:0 }; });
+    let nN=0, est=0, cl=0;
+    view.forEach(g=>{ months.forEach(m=>{ const c=g.cells[m]; if (c?.s==="n") { per[m].n++; per[m].v+=c.v; } }); nN+=g.nN; est+=g.est; cl+=g.cl; });
+    return { per, nN, est, cl, tot:est+cl };
+  },[view,months]);
+  const active = f.agency.length+f.entity.length+f.prog.length+f.cat.length>0 || f.status!=="all" || from!==1 || to!==lastM;
+  const reset = () => setF({ agency:[], entity:[], prog:[], cat:[], from:1, to:12, status:"all" });
+  const fmtN = (v) => Math.round(Number(v)||0).toLocaleString("id-ID");
+  const ml = (m) => `${MONTHS_SHORT[m]}-${String(year).slice(-2)}`;
+  const groupBreak = (i) => i>0 && (view[i-1].agency!==view[i].agency || view[i-1].entity!==view[i].entity);
   const phone = w<640;
-  // Unduh persis isi tabel (bulan yang sedang tampil), angka sebagai angka dengan format Rp
-  const download = async (kind) => {
-    const XLSX = await getXLSX();
-    const today = new Date().toLocaleDateString("en-GB",{day:"2-digit",month:"short",year:"numeric"}).replace("Sept","Sep");
-    const head = ["Agency","Program Type",...months.map(ymLabel),"Total","Estimated months"];
-    const body = acc.list.map(g=>[g.agency, g.prog+(g.noAccrue?" (no accrual)":""), ...months.map(m=>g.cells[m]?Math.round(g.cells[m].v):null), Math.round(rowTotal(g)), months.filter(m=>g.cells[m]?.est).map(ymLabel).join(", ")]);
-    const foot = ["TOTAL","",...months.map(m=>Math.round(acc.tot[m].act+acc.tot[m].est)), Math.round(months.reduce((a,m)=>a+acc.tot[m].act+acc.tot[m].est,0)),""];
-    const pre = [[`Accrual Estimate · Agency Prepaid · ${year} · ${region}`],[`Generated ${today} · empty months estimated with the average of filled months (listed in "Estimated months") · excludes ADHITAMA MITRA NUSANTARA`],[]];
-    const ws = XLSX.utils.aoa_to_sheet([...pre, head, ...body, foot]);
-    const nr = pre.length + 1 + body.length + 1;
-    for (let r=pre.length+1; r<nr; r++) for (let c=2; c<=months.length+2; c++) { const cell = ws[XLSX.utils.encode_cell({r,c})]; if (cell && cell.t==="n") cell.z = '"Rp "#,##0'; }
-    const fname = `Accrual_Estimate_Agency_${year}${region && region!=="All Sumatera" ? "_"+region.replace(/\W+/g,"_") : ""}`;
-    if (kind==="csv") {
-      const csv = XLSX.utils.sheet_to_csv(XLSX.utils.aoa_to_sheet([head, ...body, foot]));
-      const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob(["\ufeff"+csv],{type:"text/csv;charset=utf-8"})); a.download = fname+".csv"; a.click(); setTimeout(()=>URL.revokeObjectURL(a.href), 1000);
-    } else {
-      ws["!merges"] = [{s:{r:0,c:0},e:{r:0,c:head.length-1}},{s:{r:1,c:0},e:{r:1,c:head.length-1}}];
-      ws["!cols"] = [{wch:34},{wch:26},...months.map(()=>({wch:17})),{wch:19},{wch:24}];
-      const wb = XLSX.utils.book_new();
-      XLSX.utils.book_append_sheet(wb, ws, `Accrual ${year}`);
-      XLSX.writeFile(wb, fname+".xlsx");
-    }
-    showToast?.(`Accrual estimate ${year} downloaded — ${kind==="csv"?"CSV":"Excel"}`,"success");
+
+  const download = async () => {
+    const ExcelJS = (await import("exceljs")).default;
+    const wb = new ExcelJS.Workbook(); const ws = wb.addWorksheet(`Accrual ${year}`, { views:[{ state:"frozen", xSplit:4, ySplit:4 }] });
+    const head = ["Agency","Entity","Payment Type","Category",...months.map(ml),"# Not Claimed","Est. Unclaimed (IDR)","Claimed","Total"];
+    const today = new Date().toLocaleDateString("en-GB",{day:"2-digit",month:"short",year:"numeric"});
+    ws.addRow([`Accrual Summary · Agency Prepaid · ${year} · ${region}`]).font = { bold:true, size:13 };
+    ws.addRow([`Generated ${today} · Green = Claimed (invoice in Coupa) · Red = Not claimed (accrual, estimated with the average of claimed months) · excludes ADHITAMA MITRA NUSANTARA`]).font = { italic:true, color:{argb:"FF666666"} };
+    ws.addRow([]);
+    const hr = ws.addRow(head);
+    hr.eachCell(c=>{ c.font={bold:true,color:{argb:"FFFFFFFF"}}; c.fill={type:"pattern",pattern:"solid",fgColor:{argb:"FF1E2128"}}; c.alignment={horizontal:"center",vertical:"middle",wrapText:true}; });
+    const GREEN = { fill:"FFC6EFCE", font:"FF006100" }, RED = { fill:"FFF8CBAD", font:"FF9C0006" };
+    const NUM = '#,##0;-#,##0;"-"';
+    view.forEach((g,i)=>{
+      const r = ws.addRow([g.agency, entLabel(g.entity), g.prog, g.cat, ...months.map(m=>g.cells[m] ? Math.round(g.cells[m].v) : null), g.nN||null, g.est?Math.round(g.est):null, Math.round(g.cl), Math.round(g.tot)]);
+      const nonM = g.cat!=="Monthly";
+      r.getCell(3).font = nonM ? { italic:true, color:{argb:"FF808080"} } : { bold:true };
+      r.getCell(4).font = nonM ? { italic:true, color:{argb:"FF808080"} } : {};
+      months.forEach((m,j)=>{
+        const cell = r.getCell(5+j), c = g.cells[m];
+        cell.numFmt = NUM; cell.alignment = { horizontal:"right" };
+        if (!c) { cell.value = "-"; return; }
+        const k = c.s==="c" ? GREEN : RED;
+        cell.fill = { type:"pattern", pattern:"solid", fgColor:{argb:k.fill} }; cell.font = { color:{argb:k.font} };
+        if (c.s==="c" && !c.v) cell.value = "Claimed";
+      });
+      for (let j=5+months.length; j<=head.length; j++) r.getCell(j).numFmt = NUM;
+      if (groupBreak(i)) r.eachCell({ includeEmpty:true }, c=>{ c.border = { ...(c.border||{}), top:{ style:"medium" } }; });
+    });
+    const fr = ws.addRow(["TOTAL NOT CLAIMED","","","",...months.map(m=>foot.per[m].n), foot.nN, Math.round(foot.est), Math.round(foot.cl), Math.round(foot.tot)]);
+    const fr2 = ws.addRow(["TOTAL ACCRUAL (IDR)","","","",...months.map(m=>Math.round(foot.per[m].v)), null, Math.round(foot.est), null, null]);
+    [fr,fr2].forEach(r=>{ r.eachCell({ includeEmpty:true }, (c,j)=>{ c.font={bold:true}; c.fill={type:"pattern",pattern:"solid",fgColor:{argb:"FFD9D9D9"}}; c.border={ top:{style:"medium"} }; if (j>4) c.numFmt = NUM; }); });
+    ws.columns.forEach((col,j)=>{ col.width = j===0 ? 30 : j<4 ? (j===2?22:12) : 15; });
+    const buf = await wb.xlsx.writeBuffer();
+    const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([buf],{type:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}));
+    a.download = `Accrual_Summary_Agency_${year}${region && region!=="All Sumatera" ? "_"+region.replace(/\W+/g,"_") : ""}.xlsx`; a.click(); setTimeout(()=>URL.revokeObjectURL(a.href), 1000);
+    showToast?.(`Accrual summary ${year} downloaded — Excel`,"success");
   };
+
+  if (!data.list.length || !data.months.length) return <EmptyNote t={t}>No agency data for {year}</EmptyNote>;
+  const cellSt = (c) => !c ? { color:t.muted2 } : c.s==="c" ? { background:t.goodBg, color:t.goodDark } : { background:t.badBg, color:t.badDark, fontWeight:600 };
+  const ft = { ...tdS(t), background:"#1E2128", color:"#fff", fontWeight:700, position:"sticky", zIndex:3 };
+  const stat = (label, v, tone) => (
+    <div style={{padding:"8px 12px",borderRadius:10,border:`1px solid ${tone?.bd||t.line}`,background:tone?.bg||t.surf2,minWidth:150}}>
+      <div style={{fontSize:12,color:t.muted}}>{label}</div>
+      <div style={{fontWeight:700,fontSize:15,color:tone?.c||t.ink,fontVariantNumeric:"tabular-nums"}}>{v}</div>
+    </div>
+  );
   return (
-    <div>
+    <div style={{marginBottom:22}}>
       <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:10,flexWrap:"wrap",marginBottom:6}}>
-        <div style={{fontWeight:700,fontSize:14,color:t.ink}}>Accrual estimate {year}</div>
-        <div style={{display:"flex",gap:8}}>
-          <Btn t={t} sm onClick={()=>download("csv")}>CSV</Btn>
-          <Btn t={t} variant="primary" sm onClick={()=>download("xlsx")}>Download Excel</Btn>
+        <div style={{fontWeight:700,fontSize:14,color:t.ink}}>Accrual summary {year}</div>
+        <Btn t={t} variant="primary" sm onClick={download} disabled={!view.length}>Download Excel</Btn>
+      </div>
+      <div style={{fontSize:12,color:t.muted,lineHeight:1.55,marginBottom:10,maxWidth:"95ch"}}>
+        <span style={{padding:"1px 7px",borderRadius:6,background:t.goodBg,color:t.goodDark,fontWeight:600}}>Green</span> claimed (invoice already in Coupa) ·{" "}
+        <span style={{padding:"1px 7px",borderRadius:6,background:t.badBg,color:t.badDark,fontWeight:600}}>Red</span> not claimed yet → accrual, estimated with the average of the claimed months ·
+        {"\"–\""} not applicable. Monthly = SALARY, INCENTIVE (incl. FWA); other payment types only count months that have data. Excludes ADHITAMA MITRA NUSANTARA.
+      </div>
+      <div style={{display:"flex",gap:8,flexWrap:"wrap",alignItems:"center",marginBottom:10}}>
+        <MultiSel t={t} values={f.agency} options={opt.agency} placeholder="All Agencies" onChange={v=>setF(x=>({...x,agency:v}))}/>
+        <MultiSel t={t} values={f.entity} options={opt.entity} labelOf={v=>entLabel(v)} placeholder="All Entities" onChange={v=>setF(x=>({...x,entity:v}))}/>
+        <MultiSel t={t} values={f.prog} options={opt.prog} placeholder="All Payment Types" onChange={v=>setF(x=>({...x,prog:v}))}/>
+        <MultiSel t={t} values={f.cat} options={opt.cat} placeholder="All Categories" onChange={v=>setF(x=>({...x,cat:v}))}/>
+        <Select t={t} label="From month" value={from} onChange={e=>setF(x=>({...x,from:+e.target.value,to:Math.max(+e.target.value,Math.min(x.to,lastM))}))}>
+          {data.months.map(m=><option key={m} value={m}>From {ml(m)}</option>)}
+        </Select>
+        <Select t={t} label="To month" value={to} onChange={e=>setF(x=>({...x,to:+e.target.value,from:Math.min(Math.min(x.from,lastM),+e.target.value)}))}>
+          {data.months.map(m=><option key={m} value={m}>To {ml(m)}</option>)}
+        </Select>
+        <Select t={t} label="Status" value={f.status} onChange={e=>setF(x=>({...x,status:e.target.value}))}>
+          <option value="all">All statuses</option>
+          <option value="n">Has not claimed</option>
+          <option value="c">Fully claimed</option>
+        </Select>
+        {active&&<Btn t={t} sm onClick={reset}>Reset filters</Btn>}
+      </div>
+      <div style={{display:"flex",gap:8,flexWrap:"wrap",marginBottom:10}}>
+        {stat("Est. unclaimed (accrual)", fmtRpFull(foot.est), { c:t.badDark, bg:t.badBg, bd:t.badBd })}
+        {stat("Claimed", fmtRpFull(foot.cl), { c:t.goodDark, bg:t.goodBg, bd:t.goodBd })}
+        {stat("Total", fmtRpFull(foot.tot))}
+        {stat("# Not claimed", `${foot.nN} month${foot.nN===1?"":"s"} · ${view.filter(g=>g.nN>0).length} rows`)}
+      </div>
+      {!view.length ? <EmptyNote t={t}>No rows match the filters</EmptyNote> : (
+        <div style={{maxHeight:560,overflow:"auto",border:`1px solid ${t.line}`,borderRadius:10}}>
+          <table style={{width:"100%",borderCollapse:"collapse",minWidth:Math.max(phone?560:760,520+months.length*112)}}>
+            <thead><tr>
+              {["Agency","Entity","Payment Type","Category"].map(h=><th key={h} style={thS(t,true)}>{h}</th>)}
+              {months.map(m=><th key={m} style={thS(t)}>{ml(m)}</th>)}
+              <th style={thS(t)}># Not Claimed</th><th style={thS(t)}>Est. Unclaimed (IDR)</th><th style={thS(t)}>Claimed</th><th style={thS(t)}>Total</th>
+            </tr></thead>
+            <tbody>{view.map((g,i)=>{
+              const bt = groupBreak(i) ? { borderTop:`2px solid ${t.ink}` } : {};
+              const nonM = g.cat!=="Monthly";
+              return (
+                <tr key={g.agency+"\x00"+g.entity+"\x00"+g.prog}>
+                  <td style={{...tdS(t,true),...bt,fontWeight:600,color:t.ink}} title={g.agency}>{g.agency}</td>
+                  <td style={{...tdS(t,true),...bt}}>{entLabel(g.entity)}</td>
+                  <td style={{...tdS(t,true),...bt,fontWeight:nonM?400:700,fontStyle:nonM?"italic":"normal",color:nonM?t.muted:t.ink}}>{g.prog}</td>
+                  <td style={{...tdS(t,true),...bt,fontStyle:nonM?"italic":"normal",color:t.muted}}>{g.cat}</td>
+                  {months.map(m=>{ const c=g.cells[m]; return (
+                    <td key={m} style={{...tdS(t),...bt,...cellSt(c)}} title={!c?"Not applicable":c.s==="c"?`Claimed · ${fmtRpFull(c.v)}`:`Not claimed · estimated ${fmtRpFull(c.v)}`}>
+                      {!c ? "–" : c.s==="c" && !c.v ? "Claimed" : fmtN(c.v)}
+                    </td>
+                  ); })}
+                  <td style={{...tdS(t),...bt,fontWeight:700,color:g.nN?t.badDark:t.muted2}}>{g.nN||"–"}</td>
+                  <td style={{...tdS(t),...bt,color:g.est?t.badDark:t.muted2}}>{g.est?fmtN(g.est):"–"}</td>
+                  <td style={{...tdS(t),...bt}}>{fmtN(g.cl)}</td>
+                  <td style={{...tdS(t),...bt,fontWeight:700,color:t.ink}}>{fmtN(g.tot)}</td>
+                </tr>
+              );
+            })}</tbody>
+            <tfoot>
+              <tr>
+                <td colSpan={4} style={{...ft,bottom:34,textAlign:"left",borderTop:`2px solid ${C.teal}`}}>TOTAL NOT CLAIMED</td>
+                {months.map(m=><td key={m} style={{...ft,bottom:34,borderTop:`2px solid ${C.teal}`}}>{foot.per[m].n}</td>)}
+                <td style={{...ft,bottom:34,borderTop:`2px solid ${C.teal}`}}>{foot.nN}</td>
+                <td style={{...ft,bottom:34,borderTop:`2px solid ${C.teal}`}}>{fmtN(foot.est)}</td>
+                <td style={{...ft,bottom:34,borderTop:`2px solid ${C.teal}`}}>{fmtN(foot.cl)}</td>
+                <td style={{...ft,bottom:34,borderTop:`2px solid ${C.teal}`}}>{fmtN(foot.tot)}</td>
+              </tr>
+              <tr>
+                <td colSpan={4} style={{...ft,bottom:0,textAlign:"left"}}>TOTAL ACCRUAL (IDR)</td>
+                {months.map(m=><td key={m} style={{...ft,bottom:0}}>{fmtN(foot.per[m].v)}</td>)}
+                <td style={{...ft,bottom:0}}></td>
+                <td style={{...ft,bottom:0}}>{fmtN(foot.est)}</td>
+                <td style={{...ft,bottom:0}}></td><td style={{...ft,bottom:0}}></td>
+              </tr>
+            </tfoot>
+          </table>
         </div>
-      </div>
-      <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:10,flexWrap:"wrap",marginBottom:10}}>
-        <div style={{fontSize:12,color:t.muted,maxWidth:"70ch",lineHeight:1.5}}>Actual amount per agency and program type. Empty months are <em>estimated</em> (italic) with the average of filled months. Not accrued: SALARYUUCK, THR, INCENTIVE MEUGANG. Excludes ADHITAMA MITRA NUSANTARA.</div>
-        {acc.months.length>4&&<Chip t={t} active={allMonths} onClick={()=>setAllMonths(v=>!v)}>{allMonths?"Last 4 months":`All ${acc.months.length} months`}</Chip>}
-      </div>
-      <div style={{maxHeight:460,overflow:"auto",border:`1px solid ${t.line}`,borderRadius:10}}>
-        <table style={{width:"100%",borderCollapse:"collapse",minWidth:phone?Math.max(480,220+months.length*110):undefined}}>
-          <thead><tr>
-            <th style={thS(t,true)}>Agency · Program</th>
-            {months.map(m=><th key={m} style={thS(t)}>{ymLabel(m)}</th>)}
-            <th style={thS(t)}>Total</th>
-          </tr></thead>
-          <tbody>{acc.list.map((g,i)=>(
-            <tr key={g.agency+"\x00"+g.prog} style={{background:i%2===1?t.rowStripe:"transparent"}}>
-              <td style={{...tdS(t,true),maxWidth:240}} title={`${g.agency} · ${g.prog}`}><strong style={{color:t.ink}}>{g.agency}</strong><span style={{color:t.muted}}> · {g.prog}</span>{g.noAccrue&&<span style={{marginLeft:6,fontVariantNumeric:"tabular-nums",fontSize:12,color:t.muted}}>(no accrual)</span>}</td>
-              {months.map(m=>{ const c=g.cells[m]; return <td key={m} style={{...tdS(t),fontStyle:c?.est?"italic":"normal",color:c?.est?t.muted:t.ink2}}>{c?fmtRpFull(c.v):"—"}</td>; })}
-              <td style={{...tdS(t),fontWeight:700,color:t.ink}}>{fmtRpFull(rowTotal(g))}</td>
-            </tr>
-          ))}</tbody>
-          <tfoot><tr>
-            {(()=>{ const ft={...tdS(t),background:"#1E2128",color:"#fff",fontWeight:700,borderTop:`2px solid ${C.teal}`,position:"sticky",bottom:0,zIndex:3}; return <>
-              <td style={{...ft,textAlign:"left",fontFamily:"inherit",fontWeight:800}}>TOTAL</td>
-              {months.map(m=><td key={m} style={ft} title={`Actual ${fmtRpFull(acc.tot[m].act)} · Estimated ${fmtRpFull(acc.tot[m].est)}`}>{fmtRpFull(acc.tot[m].act+acc.tot[m].est)}</td>)}
-              <td style={ft}>{fmtRpFull(months.reduce((a,m)=>a+acc.tot[m].act+acc.tot[m].est,0))}</td>
-            </>; })()}
-          </tr></tfoot>
-        </table>
-      </div>
+      )}
     </div>
   );
 }
