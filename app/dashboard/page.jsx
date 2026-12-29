@@ -63,6 +63,7 @@ import AdminAreaMapping   from "./components/AdminAreaMapping";
 import AdminLevelMapping  from "./components/AdminLevelMapping";
 import CombinedEmailExport from "./components/CombinedEmailExport";
 import RoleAccessMatrix from "./components/RoleAccessMatrix";
+import MonitoringMapping from "./components/MonitoringMapping";
 import RoleDebugLookup from "./components/RoleDebugLookup";
 import DSE_ProdAR, { CATEGORY_OPTIONS as DSE_CATEGORY_OPTIONS, getCategoryOptionsForRoles, hasRole, hasAnyRole } from "./components/DSE_ProdAR";
 import AdminDseSellinCompare from "./components/AdminDseSellinCompare"; // BARU (permintaan user - fitur upload file DSE PROD xlsx utk dibandingkan dgn input DSE, khusus spm_sumatera)
@@ -291,9 +292,12 @@ const USER_MGMT_ROLES = [
   { k: "admin_mc",                    label: "District Admin",                ready: true },
   { k: "admin_area",                  label: "Admin Area",                    ready: true },
   { k: "admin_partner",               label: "Partner Level",                 ready: true },
-  { k: "admin_circle",                label: "Circle",                        ready: true },
+  { k: "admin_circle",                label: "Monitoring Circle",             ready: true },
   { k: "admin_region",                label: "Region Level",                  ready: true },
   { k: "dtu_roster",                  label: "DTU FTTH",                      ready: true },
+  { k: "monitoring_area",             label: "Monitoring Area (HOA)",         ready: true },
+  { k: "monitoring_region",           label: "Monitoring Region (HOR)",       ready: true },
+  { k: "monitoring_district",         label: "Monitoring District (DSO/DSP)", ready: true },
   { k: "spm_sumatera",                label: "SPM Sumatera",                  ready: false },
   { k: "marketing_sumatera_program",  label: "Marketing Sumatera Program",    ready: false },
   { k: "ioh_north_sumatera",          label: "IOH North Sumatera",            ready: false },
@@ -635,7 +639,17 @@ export default function DashboardPage() {
     return false;
   });
   const [profile,           setProfile]          = useState(null);
-  const [view,              setView]             = useState("overview");
+  // FIX (permintaan user - "mengapa saat refresh browser dia selalu kembali
+  // ke Daftar Menu bukan ke laman terakhir yg sedang dibuka"): seluruh
+  // dashboard ini 1 halaman (/dashboard), modul aktif cuma disimpan di state
+  // `view` - begitu di-refresh, reset ke "overview". Sekarang view terakhir
+  // di-restore dari localStorage (pola sama spt init `theme` di bawah).
+  const [view,              setView]             = useState(() => {
+    try {
+      if (typeof window !== "undefined") return localStorage.getItem("sh-last-view") || "overview";
+    } catch { /* localStorage bisa diblokir di beberapa browser/mode - aman diabaikan */ }
+    return "overview";
+  });
   const [theme,             setTheme]            = useState(() =>
     typeof window !== "undefined"
       ? (localStorage.getItem("hub-theme") || localStorage.getItem("sh-theme") || "dark")
@@ -790,6 +804,19 @@ export default function DashboardPage() {
   const isAdminLevel = hasAnyRole(profile, ["admin_partner", "admin_circle", "admin_region"]);
   const isAdminPartnerRole = hasRole(profile, "admin_partner");
   const isAdminRegionRole  = hasRole(profile, "admin_region");
+  // FIX (permintaan user - "menu yang muncul hanyalah MDI P&L Report & Prod.
+  // & AR untuk admin_circle, admin_region"): akun yg MURNI admin_circle dan/
+  // atau admin_region (bukan sekaligus spm_sumatera / admin_partner yg punya
+  // set menu sendiri) dibatasi HANYA 2 menu itu - Payout Tracker, Smart Mail,
+  // SDP Management, DTU Vanity Number & grup Archive disembunyikan utk mereka.
+  const isCircleOrRegionOnly = hasAnyRole(profile, ["admin_circle", "admin_region"])
+    && !hasRole(profile, "spm_sumatera") && !hasRole(profile, "admin_partner");
+  // ROLE MONITORING (view-only, HOA/HOR/DSO-DSP) - hanya boleh lihat MDI P&L
+  // Report + Prod & AR (incl. Control Center), semua read-only & scoped (RLS).
+  // Menu lain (Payout, Smart Mail, SDP, DTU, Archive, MDI Dashboard) disembunyikan.
+  const isMonitoring = hasAnyRole(profile, ["monitoring_area", "monitoring_region", "monitoring_district"]);
+  // Gabungan "viewer terbatas": circle/region-only ATAU monitoring -> set menu minimal.
+  const isRestrictedViewer = isCircleOrRegionOnly || isMonitoring;
   const isIOHAny    = IOH_ROLES.has(profile?.role);
   const isSFM       = SFM_ROLES.has(profile?.role);
   const canMfts     = isSPM || isIOHAny || isSFM;
@@ -923,6 +950,10 @@ export default function DashboardPage() {
       try { await supabase.rpc("mf_dse_admin_area_login_apply", { p_email: user.email }); } catch { /* best-effort */ }
       try { await supabase.rpc("mf_dse_admin_circle_login_apply", { p_email: user.email }); } catch { /* best-effort */ }
       try { await supabase.rpc("mf_dse_admin_region_login_apply", { p_email: user.email }); } catch { /* best-effort */ }
+      // ROLE MONITORING (HOA/HOR/DSO-DSP dari file IS_Participant) - set role
+      // monitoring_area/region/district bila email terdaftar (view-only).
+      // Tidak men-demote role admin yg lebih tinggi (lihat fungsi SQL-nya).
+      try { await supabase.rpc("mf_monitoring_login_apply", { p_email: user.email }); } catch { /* best-effort */ }
       try { await supabase.rpc("mf_dse_admin_mc_login_apply", { p_email: user.email }); } catch { /* best-effort */ }
       try { await supabase.rpc("mf_dse_admin_partner_login_apply", { p_email: user.email }); } catch { /* best-effort */ }
 
@@ -1052,6 +1083,22 @@ export default function DashboardPage() {
       }).subscribe();
     return () => supabase.removeChannel(channel);
   }, [activeYear]);
+
+  // Auto-refresh saat ROLE akun ini berubah (mis. dipindahkan SPM lewat
+  // "Pindahkan" di Mapping & User Management). Begitu profiles.role berubah,
+  // laman dimuat ulang supaya langsung tampil sesuai role baru - tanpa logout.
+  useEffect(() => {
+    if (!profile?.id) return;
+    const baselineRole = profile.role;
+    const ch = supabase.channel(`profile_role_${profile.id}`)
+      .on("postgres_changes", { event: "UPDATE", schema: "public", table: "profiles", filter: `id=eq.${profile.id}` }, (payload) => {
+        const newRole = payload?.new?.role;
+        if (newRole && newRole !== baselineRole) {
+          try { window.location.reload(); } catch { /* no-op */ }
+        }
+      }).subscribe();
+    return () => supabase.removeChannel(ch);
+  }, [profile?.id, profile?.role]);
 
   const handleToggleSidebar = () => { const next = !sidebarCollapsed; setSidebarCollapsed(next); localStorage.setItem("sh-sidebar-collapsed", String(next)); };
 
@@ -1365,11 +1412,27 @@ export default function DashboardPage() {
     if (PNL_MPX_V2_VIEWS.has(view)) setPnlV2GroupOpen(true);
   }, [view]);
 
+  // Monitoring = view-only: selalu diarahkan ke Laporan P&L (summary-v2) yg
+  // read-only. Landing pnl-mpx-v2 (berisi modul edit) & form Pendapatan/
+  // Pengeluaran/Control Center/Pivot tidak untuk mereka -> redirect.
+  useEffect(() => {
+    if (isMonitoring && ["pnl-mpx-v2", "pendapatan-v2", "pengeluaran-v2", "control-center-v2", "pivot-summary-v2", DATA_PROVIDED_BULK_VIEW].includes(view)) {
+      setView("summary-v2");
+    }
+  }, [isMonitoring, view]);
+
   // Sama seperti grup "MPX P&L Report" di atas — begitu masuk ke
   // "DSE Prod. & AR" (view === "dse-prod-ar"), sub-menunya (DSE/DSO-DSP/HoA)
   // langsung dibuka otomatis di sidebar.
   useEffect(() => {
     if (view === "dse-prod-ar") setProdArOpen(true);
+  }, [view]);
+
+  // FIX (lihat catatan di init `view` di atas): simpan view terakhir yg
+  // dibuka ke localStorage setiap kali berubah, supaya refresh browser balik
+  // ke modul terakhir, bukan selalu ke "Daftar Menu".
+  useEffect(() => {
+    try { localStorage.setItem("sh-last-view", view); } catch { /* aman diabaikan */ }
   }, [view]);
 
   const navigateTab = (tabId) => {
@@ -1541,10 +1604,10 @@ export default function DashboardPage() {
                       sini - sekarang DITUTUP lagi dari UI (bukan cuma RLS),
                       HANYA admin_partner (+ isMPX/isSPM, audiens asli modul
                       ini) yg boleh akses MDI P&L Report V2. */}
-                  {(isSPM || isMpxPnlV2Allowed || isAdminPartnerRole) && (
+                  {(isSPM || isMpxPnlV2Allowed || isAdminPartnerRole || isAdminRegionRole || isMonitoring) && (
                     <>
                       <div style={{ display: "flex", alignItems: "center", gap: 2 }}>
-                        <button onClick={() => navigate("pnl-mpx-v2")} className={`snav${(view === "pnl-mpx-v2" || PNL_MPX_V2_VIEWS.has(view)) ? " active" : ""}`} style={{ flex: 1 }}>
+                        <button onClick={() => navigate(isMonitoring ? "summary-v2" : "pnl-mpx-v2")} className={`snav${(view === "pnl-mpx-v2" || PNL_MPX_V2_VIEWS.has(view)) ? " active" : ""}`} style={{ flex: 1 }}>
                           <span style={{ flexShrink: 0, display: "flex", opacity: (view === "pnl-mpx-v2" || PNL_MPX_V2_VIEWS.has(view)) ? 1 : 0.7 }}><PieChart size={14} /></span>
                           <span style={{ flex: 1, textOverflow: "ellipsis", overflow: "hidden", whiteSpace: "nowrap" }}>MDI P&amp;L Report</span>
                         </button>
@@ -1574,24 +1637,24 @@ export default function DashboardPage() {
                               instruksi user ini - data lintas semua
                               Partner, sama scope-nya dgn Control
                               Center/Pivot Summary di atas. */}
-                          {isSPM && <SNavItem icon={<Trophy size={13} />} label="MDI Dashboard" active={view === "mdi-dashboard"} onClick={() => navigate("mdi-dashboard")} />}
+                          {isSPM && !isRestrictedViewer && <SNavItem icon={<Trophy size={13} />} label="MDI Dashboard" active={view === "mdi-dashboard"} onClick={() => navigate("mdi-dashboard")} />}
                           {isTrueSPM && <SNavItem icon={<Upload size={13} />} label="Upload Data Provided" active={view === DATA_PROVIDED_BULK_VIEW} onClick={() => navigate(DATA_PROVIDED_BULK_VIEW)} />}
                         </div>
                       )}
                     </>
                   )}
-                  {!isSDPMember && !isMPX && (!isAdminArea || isAdminLevel) && <SNavItem icon={<Wallet size={14} />}      label="Payout Tracker"       active={view === "payout-tracker"} maint={menuMaint("payout-tracker")} onClick={() => navigate("payout-tracker")} />}
+                  {!isRestrictedViewer && !isSDPMember && !isMPX && (!isAdminArea || isAdminLevel) && <SNavItem icon={<Wallet size={14} />}      label="Payout Tracker"       active={view === "payout-tracker"} maint={menuMaint("payout-tracker")} onClick={() => navigate("payout-tracker")} />}
                   {/* Smart Mail Sumatera dikeluarkan dari Archive, ditaruh tepat di bawah Payout Tracker (permintaan Saila 2026-11-27). */}
-                  {canReportMerge && <SNavItem icon={<Mail size={14} />}         label="Smart Mail Sumatera" active={view === "report-merge"}     onClick={() => navigate("report-merge")} />}
-                  {canSdp       && <SNavItem icon={<Store size={14} />}       label="SDP Management"       active={view === "sdp2"}           onClick={() => navigate("sdp2")} />}
-                  {canDtu       && <SNavItem icon={<CardSim size={14} />}  label="DTU Vanity Number"    active={view === "dtu-vanity"}     maint={menuMaint("dtu-vanity")} onClick={() => { setDtuInitTab(null); navigate("dtu-vanity"); }} />}
+                  {!isRestrictedViewer && canReportMerge && <SNavItem icon={<Mail size={14} />}         label="Smart Mail Sumatera" active={view === "report-merge"}     onClick={() => navigate("report-merge")} />}
+                  {!isRestrictedViewer && canSdp       && <SNavItem icon={<Store size={14} />}       label="SDP Management"       active={view === "sdp2"}           onClick={() => navigate("sdp2")} />}
+                  {!isRestrictedViewer && canDtu       && <SNavItem icon={<CardSim size={14} />}  label="DTU Vanity Number"    active={view === "dtu-vanity"}     maint={menuMaint("dtu-vanity")} onClick={() => { setDtuInitTab(null); navigate("dtu-vanity"); }} />}
                   {/* UPDATE (permintaan user - "mapping admin mc itu
                       seharusnya didalam dse prod, bukan menjadi menu
                       terpisah, namanya user management"): nav item & card
                       "Mapping Admin MC" yg terpisah DIHAPUS - fitur yg sama
                       skrg jadi tab "User Management" DI DALAM DSE Prod. &
                       AR itu sendiri (lihat DSE_ProdAR.jsx). */}
-                  {(isSPM || isMPX || isAdminArea || isAdminLevel) && (
+                  {(isSPM || isMPX || isAdminArea || isAdminLevel || isMonitoring) && (
                     <>
                       <button onClick={() => setProdArOpen(v => !v)}
                         style={{ display: "flex", alignItems: "center", gap: 10, width: "100%", background: (view === "dse-prod-ar") ? t.blueBg : "transparent", border: "none", borderRadius: 8, cursor: "pointer", padding: "9px 11px", color: (view === "dse-prod-ar") ? t.blue : t.mid, fontFamily: "inherit", fontSize: 13.5, fontWeight: (view === "dse-prod-ar") ? 600 : 500 }}>
@@ -1637,7 +1700,7 @@ export default function DashboardPage() {
                       Report V1 (canSeeV1PnL) - sebelumnya cuma isSPM -
                       supaya user non-SPM yg sebelumnya bisa akses V1 ga
                       kehilangan akses begitu dipindah ke sini. */}
-                  {(isSPM || canSeeV1PnL) && (
+                  {!isRestrictedViewer && (isSPM || canSeeV1PnL) && (
                     <>
                       <button onClick={() => setSidebarArchiveOpen(v => !v)}
                         style={{ display: "flex", alignItems: "center", gap: 6, width: "100%", background: "none", border: "none", cursor: "pointer", padding: "8px 8px 4px", marginTop: 2, color: t.lo, fontFamily: "inherit" }}>
@@ -1870,10 +1933,10 @@ export default function DashboardPage() {
                       sekarang disamakan). */}
                   {/* REVERT (permintaan user - admin_area & admin_region
                       TIDAK BOLEH akses PNL V2 dari UI, hanya admin_partner). */}
-                  {(isSPM || isMpxPnlV2Allowed || isAdminPartnerRole) && (
+                  {(isSPM || isMpxPnlV2Allowed || isAdminPartnerRole || isAdminRegionRole || isMonitoring) && (
                     <DashCard icon={<PieChart size={20} />} title="MDI P&L Report"
                       desc="Laporan Pendapatan & Pengeluaran per Partner MDI."
-                      tag="Baru" active={true} onClick={() => navigate("pnl-mpx-v2")} t={t} d={d}
+                      tag="Baru" active={true} onClick={() => navigate(isMonitoring ? "summary-v2" : "pnl-mpx-v2")} t={t} d={d}
                       accent={{ color: "#2563EB", bg: d ? "rgba(37,99,235,0.14)" : "rgba(37,99,235,0.08)", bd: d ? "rgba(37,99,235,0.32)" : "rgba(37,99,235,0.20)", shadow: "rgba(37,99,235,0.20)" }} />
                   )}
 
@@ -1889,7 +1952,7 @@ export default function DashboardPage() {
                       sesuai instruksi user terbaru ("mengapa saat login di
                       partner level masih ada sub menu mdi dashboard, itu
                       masih khusus spm_sumatera saja"). */}
-                  {isSPM && (
+                  {isSPM && !isRestrictedViewer && (
                     <DashCard icon={<Trophy size={20} />} title="MDI Dashboard"
                       desc="Slide analisis per Partner per bulan — KPI score, leaderboard PNL, AR, dan produktivitas DSE per Area."
                       tag="Baru" active={true} onClick={() => navigate("mdi-dashboard")} t={t} d={d}
@@ -1908,7 +1971,7 @@ export default function DashboardPage() {
                       dilonggarkan kalau akun itu JUGA isAdminLevel - sejalan
                       dgn filosofi "hak akses teratas digabung" yg sudah
                       dipakai di tempat lain (mis. getCategoryOptionsForRoles). */}
-                  {!isSDPMember && !isMPX && (!isAdminArea || isAdminLevel) && (
+                  {!isRestrictedViewer && !isSDPMember && !isMPX && (!isAdminArea || isAdminLevel) && (
                     <DashCard icon={<Wallet size={20} />} title="Payout Tracker"
                       desc="Monitoring pembayaran Partner & Agency Prepaid — SLA, funnel, heatmap, dan raw data."
                       tag="Payout" active={true} onClick={() => navigate("payout-tracker")} t={t} d={d}
@@ -1916,7 +1979,7 @@ export default function DashboardPage() {
                   )}
 
                   {/* Smart Mail Sumatera: keluar dari Archive, di samping Payout Tracker. */}
-                  {canReportMerge && (
+                  {!isRestrictedViewer && canReportMerge && (
                     <DashCard icon={<Mail size={20} />} title="Smart Mail Sumatera"
                       desc="Blast Email Report serta surat Partner SDP & MDI: generate PDF, approval, dan kirim email."
                       tag={isSPM ? "SPM" : "IOH"} active={true} onClick={() => navigate("report-merge")} t={t} d={d}
@@ -1924,7 +1987,7 @@ export default function DashboardPage() {
                   )}
 
                   {/* DTU Vanity Number — SPM, Admin Circle, Admin Partner, Admin Area (Admin MC tidak) */}
-                  {canDtu && (
+                  {!isRestrictedViewer && canDtu && (
                     <DashCard icon={<CardSim size={20} />} title="DTU Vanity Number"
                       desc="Lacak kartu SP NICE dari whitelist MDI ke TL, AE, pelanggan FTTH, sampai GA & usage."
                       tag="Baru" active={true} onClick={() => { setDtuInitTab(null); navigate("dtu-vanity"); }} t={t} d={d}
@@ -1932,7 +1995,7 @@ export default function DashboardPage() {
                   )}
 
                   {/* SDP Management — SPM, BSM, CSE, PIC, dan IOH (lihat saja) */}
-                  {canSdp && (
+                  {!isRestrictedViewer && canSdp && (
                     <DashCard icon={<Store size={20} />} title="SDP Management"
                       desc="Versi baru — registrasi SDP dengan progres 1 tahapan yang jelas, lebih sedikit langkah."
                       tag="Baru" active={true} onClick={() => navigate("sdp2")} t={t} d={d}
@@ -1953,7 +2016,7 @@ export default function DashboardPage() {
                       DSE Prod & AR, DSO/DSP AR, HoA AR), jadi title/desc
                       kartu di dashboard ini ga boleh nyebut "DSE" doang
                       lagi supaya ga menyesatkan. */}
-                  {(isSPM || isMPX || isAdminArea || isAdminLevel) && (
+                  {(isSPM || isMPX || isAdminArea || isAdminLevel || isMonitoring) && (
                     <DashCard icon={<Wallet size={20} />} title="Prod. & AR"
                       desc="Upload penjualan harian & kelola AR/piutang outstanding — level DSE, DSO/DSP, maupun HoA."
                       tag={isMPX ? "Admin MC" : isAdminArea ? "Admin Area" : isAdminLevel ? "Level" : "SPM"} active={true} onClick={() => navigate("dse-prod-ar")} t={t} d={d}
@@ -1979,7 +2042,7 @@ export default function DashboardPage() {
                 {/* ── Archive — menu lama, dipertimbangkan dihapus ke depannya.
                      Code TIDAK dihapus, hanya dikumpulkan & disembunyikan di
                      sini (collapsed default) supaya overview lebih rapi. ── */}
-                {isSPM && (
+                {!isRestrictedViewer && isSPM && (
                   <div style={{ marginTop: 28 }}>
                     {/* UPDATE (permintaan user - "rapikan", versi
                         sebelumnya: icon+label+chevron di baris atas, lalu
@@ -2216,7 +2279,7 @@ export default function DashboardPage() {
             )}
 
             {/* ── DSE Prod. & AR ── */}
-            {view === "dse-prod-ar" && (isSPM || isMPX || isAdminArea || isAdminLevel) && (
+            {view === "dse-prod-ar" && (isSPM || isMPX || isAdminArea || isAdminLevel || isMonitoring) && (
               <motion.div key="dse-prod-ar" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.18 }}>
                 <DSE_ProdAR theme={theme} profile={profile} onBack={() => navigate("overview")} category={dseCategory} setCategory={setDseCategory} />
               </motion.div>
@@ -2275,7 +2338,7 @@ export default function DashboardPage() {
                     col="mdi" roleKey="admin_partner" label="Partner Level" maxSlots={10} searchPlaceholder="Cari nama Partner (MDI)..." />
                 ) : umRole === "admin_circle" ? (
                   <AdminLevelMapping theme={theme} roleValue={umRole} roleOptions={USER_MGMT_ROLES} onRoleChange={setUmRole}
-                    col="circle" roleKey="admin_circle" label="Circle" maxSlots={10} />
+                    col="circle" roleKey="admin_circle" label="Monitoring Circle" maxSlots={10} />
                 ) : umRole === "dtu_roster" ? (
                   <>
                     <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 16, flexWrap: "wrap" }}>
@@ -2295,6 +2358,12 @@ export default function DashboardPage() {
                 ) : umRole === "admin_region" ? (
                   <AdminLevelMapping theme={theme} roleValue={umRole} roleOptions={USER_MGMT_ROLES} onRoleChange={setUmRole}
                     col="region" roleKey="admin_region" label="Region Level" maxSlots={10} />
+                ) : umRole === "monitoring_area" ? (
+                  <MonitoringMapping theme={theme} level="area" roleValue={umRole} roleOptions={USER_MGMT_ROLES} onRoleChange={setUmRole} />
+                ) : umRole === "monitoring_region" ? (
+                  <MonitoringMapping theme={theme} level="region" roleValue={umRole} roleOptions={USER_MGMT_ROLES} onRoleChange={setUmRole} />
+                ) : umRole === "monitoring_district" ? (
+                  <MonitoringMapping theme={theme} level="district" roleValue={umRole} roleOptions={USER_MGMT_ROLES} onRoleChange={setUmRole} />
                 ) : (
                   <>
                     <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 20, flexWrap: "wrap" }}>
@@ -2571,7 +2640,7 @@ export default function DashboardPage() {
                           { id: "summary-v2",     label: "Summary",     icon: <LayoutGrid size={14} /> },
                           { id: "pendapatan-v2",  label: "Pendapatan",  icon: <ArrowUpRight size={14} /> },
                           { id: "pengeluaran-v2", label: "Pengeluaran", icon: <ArrowDownLeft size={14} /> },
-                        ].map(tab => (
+                        ].filter(tab => !isMonitoring || tab.id === "summary-v2").map(tab => (
                           <button key={tab.id} onClick={() => navigateTab(tab.id)} className={`tab-pill ${view === tab.id ? "on" : "off"}`}>
                             {tab.icon}<span className="tab-label">{tab.label}</span>
                           </button>

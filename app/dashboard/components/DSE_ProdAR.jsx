@@ -139,6 +139,59 @@ const fmtCompact = (n) => {
   return fmtID(v);
 };
 const fRaw = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
+
+// ── Cache ringkasan (permintaan user - "mengapa menu prod & ar masih sangat
+// lama untuk proses muatnya, apakah memungkinkan pertama kali buka webnya
+// datanya langsung diproses background sehingga saat buka prod & ar
+// (daily/full month/ar) sangat lancar") ─────────────────────────────────────
+// Cache in-memory level-modul (hidup selama tab browser belum di-refresh,
+// bukan per-render) utk hasil JADI tabel Ringkasan (regionSummary) & total.
+// Tujuan: buka-ulang / pindah Daily<->Full Month<->AR / pindah level tidak
+// fetch dari nol lagi -> tampil INSTAN dari cache, lalu di-revalidate diam2
+// di belakang (pola stale-while-revalidate, biar tetap akurat utk perbankan).
+// Juga bisa "dihangatkan" (prefetch) dari luar: lihat PROD_AR_PREFETCH di
+// bawah yg dipanggil saat dashboard pertama dimuat.
+const PROD_AR_SUMMARY_CACHE = new Map(); // key -> { ts, rows, meta }
+const PROD_AR_SUMMARY_TTL = 120000;      // 2 menit dianggap "masih segar"
+function prodArCacheGet(key) {
+  const e = PROD_AR_SUMMARY_CACHE.get(key);
+  if (!e) return null;
+  return { fresh: (Date.now() - e.ts) < PROD_AR_SUMMARY_TTL, rows: e.rows, meta: e.meta };
+}
+function prodArCacheSet(key, rows, meta) {
+  PROD_AR_SUMMARY_CACHE.set(key, { ts: Date.now(), rows, meta });
+  // Jaga cache tetap kecil (maksimal 40 kombinasi terakhir).
+  if (PROD_AR_SUMMARY_CACHE.size > 40) {
+    const firstKey = PROD_AR_SUMMARY_CACHE.keys().next().value;
+    PROD_AR_SUMMARY_CACHE.delete(firstKey);
+  }
+}
+// Cache terpisah utk roster level DSE (loadDseAndEntries) - payload lebih
+// kaya (daftar DSE + map entri + carry-forward AR + profil uploader) supaya
+// pindah balik ke periode/level yg sudah dibuka tampil INSTAN, lalu
+// di-revalidate. Draft yg belum disimpan TIDAK ikut di-cache (selalu
+// di-merge ulang dari dirtyRef saat ditampilkan).
+const PROD_AR_DSE_CACHE = new Map(); // key -> { ts, dses, entriesMap, prevMap, profilesMap }
+const PROD_AR_DSE_TTL = 90000;       // 1.5 menit
+function prodArDseCacheGet(key) {
+  const e = PROD_AR_DSE_CACHE.get(key);
+  if (!e) return null;
+  return { fresh: (Date.now() - e.ts) < PROD_AR_DSE_TTL, dses: e.dses, entriesMap: e.entriesMap, prevMap: e.prevMap, profilesMap: e.profilesMap };
+}
+function prodArDseCacheSet(key, payload) {
+  PROD_AR_DSE_CACHE.set(key, { ts: Date.now(), ...payload });
+  if (PROD_AR_DSE_CACHE.size > 30) {
+    const firstKey = PROD_AR_DSE_CACHE.keys().next().value;
+    PROD_AR_DSE_CACHE.delete(firstKey);
+  }
+}
+// Kosongkan SEMUA cache Prod & AR - dipanggil tiap ada tulisan (simpan/edit/
+// hapus/upload) ke data penjualan supaya data stale tidak sempat tampil
+// sesudah perubahan (penting utk ketepatan).
+function prodArCacheClearAll() {
+  PROD_AR_SUMMARY_CACHE.clear();
+  PROD_AR_DSE_CACHE.clear();
+}
 const todayISO = () => new Date().toISOString().slice(0, 10);
 // BARU: pecah rentang tanggal jadi array "YYYY-MM-DD" per hari -
 // dipakai query mf_dse_prod_ar PER TANGGAL (bukan gte/lte lintas
@@ -1014,6 +1067,7 @@ function DseHistoryModal({ t, dseCode, dse, initialTab, initialMonth, onClose, o
         // kehilangan jejak siapa yg melakukannya. Disamakan sekarang.
         const patch = { [col]: 0, uploaded_by: profile?.id || null };
         const { error } = await supabase.from("mf_dse_prod_ar").update(patch).eq("dse_code", dseCode).eq("tanggal", confirmTarget.tanggal);
+        prodArCacheClearAll();
         if (error) throw error;
         setProdRows((rows) => rows.map((r) => (r.tanggal === confirmTarget.tanggal ? { ...r, ...patch } : r)));
       }
@@ -1050,6 +1104,7 @@ function DseHistoryModal({ t, dseCode, dse, initialTab, initialMonth, onClose, o
       const exists = row.__exists !== false;
       if (exists) {
         const { error } = await supabase.from("mf_dse_prod_ar").update(patch).eq("dse_code", dseCode).eq("tanggal", row.tanggal);
+        prodArCacheClearAll();
         if (error) throw error;
       } else {
         // UPDATE (permintaan user - "tanggal 1 kan juga terlihat ... bisa
@@ -1065,6 +1120,7 @@ function DseHistoryModal({ t, dseCode, dse, initialTab, initialMonth, onClose, o
         // dikirim ke komponen ini) dipakai sbg sumber District-nya, sama
         // persis kayak insert/upsert mf_dse_prod_ar lain di file ini.
         const { error } = await supabase.from("mf_dse_prod_ar").insert({ dse_code: dseCode, tanggal: row.tanggal, mc: dse?.mc || null, ...patch });
+        prodArCacheClearAll();
         if (error) throw error;
       }
       setProdRows((rows) => {
@@ -1953,6 +2009,12 @@ function ArPiutangInput({ t, dseCode, dseCode3id, dseName, mc, branch, entryDate
   itemsTable = "ar_piutang_items", paymentsTable = "ar_piutang_payments", codeField = "dse_code", idPrefix = "DSE", entityNoun = "DSE",
 }) {
   const [open, setOpen] = useState(!!inline);
+  // VIEW-ONLY: admin_circle & role monitoring tidak boleh mutasi piutang
+  // (DB RLS juga sudah blokir tulis utk role ini - ini biar tombol2 aksi
+  // tidak muncul & tidak memunculkan error saat diklik). Dihitung lokal
+  // dari `profile` supaya mencakup SEMUA tempat <ArPiutangInput> dipakai
+  // (grid DSE inline/tabel & panel DSO/HoA) tanpa threading prop.
+  const arViewOnly = hasAnyRole(profile, ["admin_circle", "monitoring_area", "monitoring_region", "monitoring_district"]);
   const arMonthLabel = arMonth ? `${MONTH_NAMES[Number(arMonth.slice(5, 7)) - 1]} ${arMonth.slice(0, 4)}` : "";
   // view: "list" (daftar transaksi piutang) | "create" (form Buat Piutang) |
   // "detail" (1 transaksi + riwayat pembayaran) | "legacy" (ledger lama)
@@ -2828,6 +2890,7 @@ function ArPiutangInput({ t, dseCode, dseCode3id, dseName, mc, branch, entryDate
                     <td style={{ padding: "8px 10px", verticalAlign: "top", textAlign: "right", whiteSpace: "nowrap" }}>
                       <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }} onClick={(ev) => ev.stopPropagation()}>
                         <ArStatusPill t={t} lunas={it.lunas} />
+                        {!arViewOnly && (<>
                         <button type="button" onClick={(ev) => { ev.stopPropagation(); openDetail(it); setTimeout(() => startEditItem(it), 0); }} title="Edit transaksi"
                           style={{ width: 22, height: 22, borderRadius: 6, border: "none", background: t.card, color: t.teal, cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center" }}>
                           <Pencil size={10} />
@@ -2836,6 +2899,7 @@ function ArPiutangInput({ t, dseCode, dseCode3id, dseName, mc, branch, entryDate
                           style={{ width: 22, height: 22, borderRadius: 6, border: "none", background: t.card, color: t.red, cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center" }}>
                           <Trash2 size={10} />
                         </button>
+                        </>)}
                       </span>
                     </td>
                   </tr>
@@ -2895,6 +2959,7 @@ function ArPiutangInput({ t, dseCode, dseCode3id, dseName, mc, branch, entryDate
           ambil aksi" (konsisten sama pola umum pembukuan: data dulu, aksi
           nyusul). Label juga diperjelas jadi kalimat aksi penuh ("Lakukan
           Pembayaran"/"Tambah Piutang Baru") drpd label singkat sebelumnya. */}
+      {!arViewOnly && (
       <div style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 12 }}>
         <div style={{ display: "flex", gap: 8 }}>
           {unpaidItemsSorted.length > 0 && (
@@ -2907,6 +2972,7 @@ function ArPiutangInput({ t, dseCode, dseCode3id, dseName, mc, branch, entryDate
           </button>
         </div>
       </div>
+      )}
 
       {false && (
         <button type="button" onClick={loadLegacy} style={{ width: "100%", marginTop: 10, background: "none", border: "none", color: t.lo, fontSize: 10.5, fontWeight: 700, cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", gap: 5, padding: 4 }}>
@@ -3045,6 +3111,7 @@ function ArPiutangInput({ t, dseCode, dseCode3id, dseName, mc, branch, entryDate
               style={{ width: 22, height: 22, borderRadius: 6, border: "none", background: t.sub, color: t.lo, cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center" }}>
               <Copy size={10} />
             </button>
+            {!arViewOnly && (<>
             <button type="button" onClick={() => startEditPayment(p)} title="Edit pembayaran"
               style={{ width: 22, height: 22, borderRadius: 6, border: "none", background: t.sub, color: t.teal, cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center" }}>
               <Pencil size={10} />
@@ -3053,6 +3120,7 @@ function ArPiutangInput({ t, dseCode, dseCode3id, dseName, mc, branch, entryDate
               style={{ width: 22, height: 22, borderRadius: 6, border: "none", background: t.sub, color: t.red, cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center" }}>
               <Trash2 size={10} />
             </button>
+            </>)}
           </span>
           {!withTypeCol && p.edited_at && <div title={`Diubah oleh ${p.edited_by_name || "-"}`} style={{ fontSize: 8.5, color: t.lo, fontStyle: "italic", marginTop: 3 }}>diedit</div>}
         </td>
@@ -3071,7 +3139,7 @@ function ArPiutangInput({ t, dseCode, dseCode3id, dseName, mc, branch, entryDate
         <div style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
           <ArStatusPill t={t} lunas={selectedItem.lunas} />
           {/* FIX: sama kayak di atas - dibebaskan dari gate `!readOnly`. */}
-          {!editItemOpen && (
+          {!editItemOpen && !arViewOnly && (
             <span style={{ display: "flex", alignItems: "center", gap: 10 }}>
               <button type="button" title="Edit Piutang" onClick={() => startEditItem(selectedItem)} style={{ background: "none", border: "none", color: t.teal, cursor: "pointer", display: "flex" }}><Pencil size={13} /></button>
               <button type="button" title="Hapus Piutang" onClick={() => setDeleteTarget({ kind: "item", item: selectedItem })} style={{ background: "none", border: "none", color: t.red, cursor: "pointer", display: "flex" }}><Trash2 size={13} /></button>
@@ -3185,7 +3253,7 @@ function ArPiutangInput({ t, dseCode, dseCode3id, dseName, mc, branch, entryDate
               </button>
             </div>
           </div>
-        ) : (
+        ) : arViewOnly ? null : (
           <button type="button" onClick={() => { setPayNominal(0); setPayTanggal(entryDate); setPayKeterangan(""); setPayKeteranganErr(false); setPayOpen(true); }} style={{ width: "100%", marginTop: 12, display: "flex", alignItems: "center", justifyContent: "center", gap: 6, height: 38, borderRadius: 9, border: "none", background: t.teal, color: "#fff", fontSize: 12.5, fontWeight: 700, cursor: "pointer" }}>
             <CircleDollarSign size={13} /> Pembayaran
           </button>
@@ -3557,9 +3625,13 @@ function ArPiutangInput({ t, dseCode, dseCode3id, dseName, mc, branch, entryDate
               numpuk transparan, + boxShadow tipis di kiri sbg pembatas
               visual drpd borderLeft biasa. */}
           <td onClick={(ev) => ev.stopPropagation()} style={{ padding: "10px 12px", minWidth: 118, cursor: "default", position: "sticky", right: 0, zIndex: 2, background: t.card, boxShadow: "-6px 0 8px -6px rgba(0,0,0,0.18)" }}>
+            {arViewOnly ? (
+              <span style={{ fontSize: 11, fontWeight: 700, color: t.lo }}>—</span>
+            ) : (
             <button type="button" onClick={openList} title="Edit Piutang / AR" style={{ display: "flex", alignItems: "center", gap: 5, height: 28, padding: "0 11px", borderRadius: 7, border: "none", background: t.teal, color: "#fff", fontSize: 11, fontWeight: 700, cursor: "pointer", fontFamily: FONT, whiteSpace: "nowrap" }}>
               <CircleDollarSign size={12} /> Edit AR
             </button>
+            )}
           </td>
         </>
       )}
@@ -5230,7 +5302,7 @@ function DseInputRow({ t, isCardView, dse, entry, onEntryChange, onIdentityChang
               <span style={{ fontSize: 16, fontWeight: 800, color: t.hi, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: 1, minWidth: 0 }}>Form Informasi &amp; Penjualan DSE</span>
               {!isAr && (
                 <div style={{ display: "flex", alignItems: "center", gap: 2, padding: 2, borderRadius: 9, background: t.sub, flexShrink: 0 }}>
-                  {[{ k: "tanggal", label: "Daily" }, { k: "bulan", label: "Full Month" }].map(({ k, label }) => {
+                  {[{ k: "tanggal", label: "Daily" }, { k: "bulan", label: "Full Month (MTD)" }].map(({ k, label }) => {
                     const kDisabled = k === "tanggal" && dailyDisabled;
                     return (
                     <button key={k} onClick={() => { if (kDisabled) return; onSwitchPeriodMode?.(k); }}
@@ -5969,7 +6041,21 @@ export function getCategoryOptionsForRole(role) {
   //   dse_prod_ar_distinct_mc_allow_admin_level). Sub-tab "Database DSE"
   //   di dalamnya tetap dipaksa isSPM-only di render-nya sendiri.
   if (role === "admin_partner") return CATEGORY_OPTIONS; // dse+dso+hoa+control-center (view-only)
-  if (role === "admin_circle" || role === "admin_region") return CATEGORY_OPTIONS.filter((o) => o.k === "dse" || o.k === "control-center");
+  // UPDATE (permintaan user - "mengapa hanya dse ar, coba check belum semua
+  // menunya terbuka" + sebelumnya "di level circle persis seperti spm
+  // sumatera"): admin_circle SEKARANG dapat SEMUA kategori (dse+dso+hoa+
+  // control-center) spt spm_sumatera. Aman krn RLS select/insert/update utk
+  // admin_circle di dso_piutang_items/hoa_piutang_items + paymentsnya SUDAH
+  // ADA (scoped via mf_dse_admin_circle_has_access_mc/_branch) - jadi bukan
+  // "expose tombol edit yg error" lagi. admin_region TETAP cuma "dse" +
+  // "control-center" (belum diminta utk dibuka).
+  if (role === "admin_circle") return CATEGORY_OPTIONS;
+  if (role === "admin_region") return CATEGORY_OPTIONS.filter((o) => o.k === "dse" || o.k === "control-center");
+  // ROLE MONITORING (view-only, scoped via RLS): area/region lihat semua
+  // kategori; district tanpa "hoa" (HoA data level Area, di luar scope mc
+  // district - akan kosong). Semua tetap read-only (dseEditLocked).
+  if (role === "monitoring_area" || role === "monitoring_region") return CATEGORY_OPTIONS;
+  if (role === "monitoring_district") return CATEGORY_OPTIONS.filter((o) => o.k !== "hoa");
   if (role === "spm_sumatera") return CATEGORY_OPTIONS; // SPM Sumatera: semua kategori termasuk Control Center
   return CATEGORY_OPTIONS.filter((o) => o.k !== "control-center"); // role lain yg lolos gate di page.jsx: semua KECUALI Control Center
 }
@@ -6454,7 +6540,17 @@ export default function DSE_ProdAR({ theme, profile, onBack, category = "dse", s
   // gated isSPM di render-nya sendiri, lihat di bawah) ga nongol sama
   // sekali utk role Circle, padahal tujuannya Circle dapat UI identik
   // spm_sumatera.
-  const isSPM = hasAnyRole(profile, ["spm_sumatera", "admin_circle"]);
+  // ROLE MONITORING (view-only, scoped via RLS) - HOA/HOR/DSO-DSP dari file
+  // IS_Participant. Diperlakukan seperti "scoped viewer": ikut tampilan grup
+  // (leaderboard Partner/Region/Area/District) spt isSPM supaya bisa memantau,
+  // TAPI dikunci read-only penuh (dseEditLocked) & tombol upload/edit disembunyikan.
+  const isMonitoring = hasAnyRole(profile, ["monitoring_area", "monitoring_region", "monitoring_district"]);
+  // admin_circle sekarang VIEW-ONLY penuh (sama spt monitoring): boleh LIHAT
+  // semua data (isSPM) tapi tidak boleh edit/upload apa pun. isViewOnly dipakai
+  // utk menyembunyikan semua tombol edit/upload (DB RLS juga sudah blokir tulis).
+  const isAdminCircle = hasAnyRole(profile, ["admin_circle"]);
+  const isViewOnly = isMonitoring || isAdminCircle;
+  const isSPM = hasAnyRole(profile, ["spm_sumatera", "admin_circle"]) || isMonitoring;
   // MIGRASI ROLE (permintaan user - "pindahkan user admin mc, rolenya
   // tidak lagi menggunakan admin_partner_mdi, namun admin_mc"): selama masa
   // transisi, "admin_partner_mdi" (nilai lama) & "admin_mc" (nilai baru) DUA
@@ -6487,7 +6583,7 @@ export default function DSE_ProdAR({ theme, profile, onBack, category = "dse", s
   // ketinggalan. isAdminLevel (admin_partner/circle/region - role BARU
   // lain, beda tujuan) TETAP view-only murni spt sebelumnya, TIDAK
   // diubah oleh fix ini.
-  const dseEditLocked = isAdminLevel;
+  const dseEditLocked = isAdminLevel || isMonitoring;
 
   // UPDATE (permintaan user - satu email Admin District sekarang bisa dipasang ke
   // lebih dari 1 District lewat mf_dse_admin_mc_mapping): dulu lockedMc cuma 1
@@ -7308,20 +7404,53 @@ export default function DSE_ProdAR({ theme, profile, onBack, category = "dse", s
   // simpel & pasti, ga ada lagi logic ukur lebar sama sekali.
   const loadRegionSummary = useCallback(async () => {
     const reqId = ++regionSummaryReqRef.current;
-    setLoadingRegionSummary(true);
+    // Kunci cache = semua parameter yg mempengaruhi hasil ringkasan. Kalau
+    // ada entri yg MASIH SEGAR (<2 menit), tampilkan seketika (loading mati)
+    // lalu tetap revalidate di bawah -> buka-ulang/pindah tab terasa instan.
+    const cacheKey = JSON.stringify([
+      summaryGroupBy, tab, periodMode, isRangeMode,
+      isRangeMode ? sortedSelectedDates : entryDate,
+      partnerFilter, regionFilter, branchFilter, mcFilter,
+      rankMetric, calViewMonth,
+    ]);
+    const cached = prodArCacheGet(cacheKey);
+    if (cached) {
+      setRegionSummary(cached.rows);
+      if (cached.meta) {
+        setSellinUploadAvailable(cached.meta.sellinUploadAvailable);
+        setSellinUploadAsOfDt(cached.meta.sellinUploadAsOfDt);
+      }
+      setLoadingRegionSummary(!cached.fresh); // segar -> langsung tampil; basi -> tetap spinner sambil revalidate
+    } else {
+      setLoadingRegionSummary(true);
+    }
     try {
       // UPDATE (permintaan user - navigasi hirarkis Partner -> Region ->
       // Area -> District -> DSE): query dasar sekarang ikut disempitkan oleh
       // filter yang SUDAH aktif (persis pola cascading di loadDseAndEntries)
       // supaya mis. sesudah klik 1 Partner, Ringkasan Region yang tampil
       // CUMA region2 milik Partner itu, bukan seluruh Sumatera lagi.
-      let dseQuery = supabase.from("mf_dse_database").select("dse_code, region, branch, mc, mdi, ds_name, dse_status").eq("is_revoked", false);
-      if (partnerFilter) dseQuery = dseQuery.eq("mdi", partnerFilter);
-      if (regionFilter) dseQuery = dseQuery.eq("region", regionFilter);
-      if (branchFilter) dseQuery = dseQuery.eq("branch", branchFilter);
-      if (mcFilter) dseQuery = dseQuery.eq("mc", mcFilter);
-      const { data: dses, error: e1 } = await dseQuery;
-      if (e1) throw e1;
+      const buildDseQuery = () => {
+        let q = supabase.from("mf_dse_database").select("dse_code, region, branch, mc, mdi, ds_name, dse_status").eq("is_revoked", false).order("dse_code", { ascending: true });
+        if (partnerFilter) q = q.eq("mdi", partnerFilter);
+        if (regionFilter) q = q.eq("region", regionFilter);
+        if (branchFilter) q = q.eq("branch", branchFilter);
+        if (mcFilter) q = q.eq("mc", mcFilter);
+        return q;
+      };
+      // FIX (ketepatan - scope penuh Sumatera = 1105 DSE): query ini
+      // SEBELUMNYA tidak dipaginasi, padahal PostgREST default cap 1000 baris
+      // -> utk spm_sumatera 105 DSE terakhir diam2 hilang dari TOTAL
+      // Ringkasan (undercount). Dipaginasi PAGE=1000 spt query sejenis di
+      // loadDseAndEntries.
+      const PAGE_DSE = 1000;
+      const dses = [];
+      for (let fromD = 0; ; fromD += PAGE_DSE) {
+        const { data: pageData, error: e1 } = await buildDseQuery().range(fromD, fromD + PAGE_DSE - 1);
+        if (e1) throw e1;
+        dses.push(...(pageData || []));
+        if (!pageData || pageData.length < PAGE_DSE) break;
+      }
       // UPDATE (permintaan user - "ubah pilihan tampilannya menjadi
       // Partner, Region, Area, District, DSE"): opsi "dse" beda sifatnya dari 4
       // lainnya - bukan rollup/grouping, tapi daftar PER-DSE individual
@@ -7362,12 +7491,17 @@ export default function DSE_ProdAR({ theme, profile, onBack, category = "dse", s
         // (groupOf[dse_code]) bukan per dse_code - dipakai utk kolom baru
         // "Total Piutang"/"Total Dibayar"/"Sisa Tunggakan" di SEMUA level.
         const AR_CHUNK = 500;
-        for (let i = 0; i < codes.length; i += AR_CHUNK) {
-          const chunk = codes.slice(i, i + AR_CHUNK);
-          const { data: arItems, error: eAr } = await supabase.from("ar_piutang_items")
+        const arChunks = [];
+        for (let i = 0; i < codes.length; i += AR_CHUNK) arChunks.push(codes.slice(i, i + AR_CHUNK));
+        // Paralel (Promise.all) - chunk2 ini independen satu sama lain, dulu
+        // di-await berurutan (nambah 1 round-trip penuh ke Tokyo per chunk).
+        const arResults = await Promise.all(arChunks.map((chunk) =>
+          supabase.from("ar_piutang_items")
             .select("dse_code, total, ar_piutang_payments(nominal, deleted_at)")
             .in("dse_code", chunk)
-            .is("deleted_at", null);
+            .is("deleted_at", null)
+        ));
+        for (const { data: arItems, error: eAr } of arResults) {
           if (eAr) throw eAr;
           (arItems || []).forEach((it) => {
             const g = byGroup[groupOf[it.dse_code]];
@@ -7393,81 +7527,43 @@ export default function DSE_ProdAR({ theme, profile, onBack, category = "dse", s
         // tidak ada lagi assignment lama yg menimpanya balik ke cache).
         Object.values(byGroup).forEach((g) => { g.tunggakan = g.totalPiutang - g.totalDibayar; });
       }
-      let prodRowsForAsOf = [];
-      if (codes.length) {
-        // UPDATE (permintaan user - "bisa daily / full month"): mode Full
-        // Month (isRangeMode) sekarang diakumulasi dari SEMUA tanggal
-        // tercentang (sortedSelectedDates), persis logic tabel input
-        // (loadDseAndEntries) - Qty/Nilai SP/Voucher/Saldo dijumlah,
-        // AR/Piutang dipakai dari baris tanggal TERAKHIR per dse_code
-        // (bukan dijumlah, krn dia saldo bukan nilai kumulatif).
-        // "Both" -> jumlahkan IM3 + 3ID sekaligus (ga difilter per-brand);
-        // kalau cuma 1 brand aktif tetap difilter spt sebelumnya.
-        // BUGFIX (laporan user 2026-12-09 - "INHIL punya Ardi aja yg gak
-        // cocok, kalau dijumlahin daily ditotalin 2.198.000 tapi di full
-        // amount cuma 1.736.000, tanggal 30 nya gak masuk hitungan"): query
-        // ini (sumber agregasi roster & mcSummary, termasuk Qty SP) SEBELUMNYA
-        // ga dipaginasi - utk periode Full Month, total baris = jumlah DSE x
-        // jumlah tanggal tercentang, gampang ngelewatin limit default
-        // PostgREST/Supabase (1000 baris/request) begitu scope-nya 1 branch
-        // penuh sebulan (cth PEKANBARU = 49 DSE x 30 hari = ~1470 baris,
-        // sudah dicek nyata 1130 baris - >1000). Baris yg kepotong SELALU di
-        // ujung (tanggal2 terakhir, krn di-order tanggal ascending), makanya
-        // simptomnya selalu "tanggal akhir bulan ga kehitung" - utk BANYAK
-        // DSE skaligus, cuma ketauan dari 1 laporan user. Dipaginasi PAGE
-        // loop spt query lain yg sejenis di file ini.
-        const buildProdQuery = () => {
-          let q = supabase.from("mf_dse_prod_ar").select("dse_code, tanggal, qty_sp, nilai_sp, nilai_fwa, qty_voucher, nilai_voucher, nilai_saldo, ar_piutang").in("dse_code", codes);
-          return isRangeMode ? q.in("tanggal", sortedSelectedDates).order("tanggal", { ascending: true }) : q.eq("tanggal", entryDate);
-        };
-        const PAGE_PROD2 = 1000;
-        const prod = [];
-        for (let from2 = 0; ; from2 += PAGE_PROD2) {
-          const { data: prodPage2, error: e2 } = await buildProdQuery().range(from2, from2 + PAGE_PROD2 - 1);
-          if (e2) throw e2;
-          prod.push(...(prodPage2 || []));
-          if (!prodPage2 || prodPage2.length < PAGE_PROD2) break;
-        }
-        (prod || []).forEach((p) => {
-          const g = byGroup[groupOf[p.dse_code]];
-          if (!g) return;
-          g.qtySp += fRaw(p.qty_sp); g.nilaiSp += fRaw(p.nilai_sp); g.nilaiFwa += fRaw(p.nilai_fwa);
-          g.qtyVoucher += fRaw(p.qty_voucher); g.nilaiVoucher += fRaw(p.nilai_voucher);
-          g.nilaiSaldo += fRaw(p.nilai_saldo);
-          // BUG FIX (lihat catatan panjang di blok fetch ar_piutang_items
-          // di atas): g.tunggakan SUDAH diisi dari sumber baru yg akurat
-          // (totalPiutang-totalDibayar) kalau tab === "ar" - baris cache
-          // lama `p.ar_piutang` di sini TIDAK dipakai lagi (dibiarkan
-          // commented sbg jejak, bukan dihapus total, krn field ini masih
-          // dikirim query di atas & mungkin berguna utk debug manual).
-        });
-        // BARU (permintaan user - "Total Penjualan (SP+VC+Saldo) hitung
-        // sampai dengan tanggal data S100 yang sudah diupload"): simpan
-        // baris mentah (sudah ada `tanggal` per baris) - diagregasi ULANG
-        // dgn cutoff tanggal upload di blok upload di bawah, TANPA query
-        // baru ke mf_dse_prod_ar (datanya sama, cuma beda rentang tanggal).
-        prodRowsForAsOf = prod || [];
-      }
-      // BARU (permintaan user - "jadi tetap bisa dilihat dari leaderboard
-      // partner region ataupun di level dsenya, walaupun belum diupload
-      // sediakan kolomnya"): agregasi total upload admin (mf_dse_admin_
-      // sellin_upload, diisi lewat modal "Upload Sellin DSE" di tombol
-      // header) per GROUP yg sedang ditampilkan - dipakai kolom "Sellin
-      // Upload"/"Selisih" di tabel Ringkasan. Cuma relevan di tab
-      // Penjualan (bukan AR/Piutang), & cuma utk periode BULAN PENUH yg
-      // lagi dilihat (data upload memang snapshot kumulatif 1 bulan,
-      // bukan per-tanggal).
-      if (tab === "input" && periodMode === "bulan") {
+      // OPTIMASI (permintaan user - "saya ingin mengoptimalkan total ini,
+      // karena loadingnya sangat amat lama"): blok ini SEBELUMNYA menarik
+      // SEMUA baris harian mf_dse_prod_ar (jumlah DSE x jumlah tanggal
+      // tercentang - utk Full Month 1 partner besar bisa ribuan baris,
+      // dipaginasi 1000/request lalu dijumlah di JS) cuma utk dapat total
+      // per DSE. Sekarang penjumlahan itu dipindah ke database lewat RPC
+      // `mf_dse_prod_ar_group_sum` (SQL GROUP BY dse_code, SECURITY INVOKER
+      // jadi tetap tunduk RLS yg sama) - baris yg dikirim ke browser jadi
+      // SAMA DGN jumlah DSE saja (bukan DSE x hari lagi), bukan
+      // berkali-lipat lebih banyak utk periode Full Month.
+      //
+      // Urutan dibalik dari sebelumnya: upload sellin (mf_dse_admin_
+      // sellin_upload) di-fetch DULU (tetap chunk 500, datanya kecil -
+      // cuma 1 baris snapshot/DSE/bulan) supaya tanggal cutoff "as of"-nya
+      // (capturedAsOfUp, SATU tanggal yg sama berlaku utk semua DSE - lihat
+      // `if (capturedAsOfUp == null)`) sudah diketahui SEBELUM panggil RPC
+      // di atas - jadi RPC bisa langsung hitung kolom as_of_* (SUM ...
+      // FILTER WHERE tanggal <= cutoff) dalam SATU query yg sama, tanpa
+      // perlu baris mentah per-tanggal sama sekali lagi.
+      let cutoffAsOf = null;
+      let metaSellin;
+      if (tab === "input" && periodMode === "bulan" && codes.length) {
         const uploadPeriod = calViewMonth.slice(0, 7);
         let anyUploadRow = false;
         let capturedAsOfUp = null;
         const UP_CHUNK = 500;
-        for (let i = 0; i < codes.length; i += UP_CHUNK) {
-          const chunk = codes.slice(i, i + UP_CHUNK);
-          const { data: upRows, error: eUp } = await supabase
-            .from("mf_dse_admin_sellin_upload")
+        const upChunks = [];
+        for (let i = 0; i < codes.length; i += UP_CHUNK) upChunks.push(codes.slice(i, i + UP_CHUNK));
+        // Paralel (Promise.all) - chunk independen, dulu di-await berurutan.
+        // Urutan hasil tetap urutan array (deterministik) jadi "first matched
+        // as_of" tetap sama spt versi serial.
+        const upResults = await Promise.all(upChunks.map((chunk) =>
+          supabase.from("mf_dse_admin_sellin_upload")
             .select("dse_code, sellin_sp, sellin_vou, sellin_saldo, as_of_dt")
-            .eq("period", uploadPeriod).eq("matched", true).in("dse_code", chunk);
+            .eq("period", uploadPeriod).eq("matched", true).in("dse_code", chunk)
+        ));
+        for (const { data: upRows, error: eUp } of upResults) {
           if (eUp) { console.error("gagal muat mf_dse_admin_sellin_upload:", eUp); continue; }
           (upRows || []).forEach((u) => {
             const g = byGroup[groupOf[u.dse_code]];
@@ -7477,22 +7573,34 @@ export default function DSE_ProdAR({ theme, profile, onBack, category = "dse", s
             g.uploadSp += fRaw(u.sellin_sp); g.uploadVou += fRaw(u.sellin_vou); g.uploadSaldo += fRaw(u.sellin_saldo);
           });
         }
-        // BARU (permintaan user - "Total Penjualan (SP+VC+Saldo) hitung
-        // sampai dengan tanggal data S100 yang sudah diupload, contohnya
-        // as of 22 Nov 2026"): skrng sudah tau tanggal as_of upload-nya -
-        // agregasi ULANG baris prod yg sama (prodRowsForAsOf) tapi cutoff
-        // ke tanggal itu (bukan sampai hari ini lagi), apple-to-apple sama
-        // Sell-in SP/Voucher/Saldo (S100) yg jg snapshot sampai tanggal itu.
-        if (capturedAsOfUp != null) {
-          const cutoffAsOf = `${uploadPeriod}-${String(capturedAsOfUp).padStart(2, "0")}`;
-          prodRowsForAsOf.forEach((p) => {
-            if (p.tanggal > cutoffAsOf) return;
-            const g = byGroup[groupOf[p.dse_code]];
-            if (!g) return;
-            g.asOfSp += fRaw(p.nilai_sp); g.asOfVoucher += fRaw(p.nilai_voucher); g.asOfSaldo += fRaw(p.nilai_saldo);
-          });
-        }
+        if (capturedAsOfUp != null) cutoffAsOf = `${uploadPeriod}-${String(capturedAsOfUp).padStart(2, "0")}`;
+        metaSellin = { sellinUploadAvailable: anyUploadRow, sellinUploadAsOfDt: capturedAsOfUp };
         if (reqId === regionSummaryReqRef.current) { setSellinUploadAvailable(anyUploadRow); setSellinUploadAsOfDt(capturedAsOfUp); }
+      }
+      if (codes.length) {
+        // UPDATE (permintaan user - "bisa daily / full month"): mode Full
+        // Month (isRangeMode) sekarang diakumulasi dari SEMUA tanggal
+        // tercentang (sortedSelectedDates), persis logic tabel input
+        // (loadDseAndEntries) - Qty/Nilai SP/Voucher/Saldo dijumlah di DB.
+        // "Both" -> jumlahkan IM3 + 3ID sekaligus (ga difilter per-brand);
+        // kalau cuma 1 brand aktif tetap difilter spt sebelumnya.
+        const prodDates = isRangeMode ? sortedSelectedDates : [entryDate];
+        const { data: prodSums, error: e2 } = await supabase.rpc("mf_dse_prod_ar_group_sum", {
+          p_codes: codes, p_dates: prodDates, p_asof_cutoff: cutoffAsOf,
+        });
+        if (e2) throw e2;
+        (prodSums || []).forEach((p) => {
+          const g = byGroup[groupOf[p.dse_code]];
+          if (!g) return;
+          g.qtySp += fRaw(p.qty_sp); g.nilaiSp += fRaw(p.nilai_sp); g.nilaiFwa += fRaw(p.nilai_fwa);
+          g.qtyVoucher += fRaw(p.qty_voucher); g.nilaiVoucher += fRaw(p.nilai_voucher);
+          g.nilaiSaldo += fRaw(p.nilai_saldo);
+          g.asOfSp += fRaw(p.as_of_sp); g.asOfVoucher += fRaw(p.as_of_voucher); g.asOfSaldo += fRaw(p.as_of_saldo);
+          // BUG FIX (lihat catatan panjang di blok fetch ar_piutang_items
+          // di atas): g.tunggakan SUDAH diisi dari sumber baru yg akurat
+          // (totalPiutang-totalDibayar) kalau tab === "ar" - kolom
+          // ar_piutang lama TIDAK dipakai lagi di sini.
+        });
       }
       // UPDATE (permintaan user - "setiap view yang dipilih dia akan
       // menyesuaikan ke penjualan terbanyak sesuai filter yang dipilih"):
@@ -7517,11 +7625,15 @@ export default function DSE_ProdAR({ theme, profile, onBack, category = "dse", s
       // angka yg kelihatan di kolom Sisa Tunggakan-nya sendiri. Sekarang
       // disamakan: sort tab AR pakai sumber yg SAMA dgn yg ditampilkan.
       const rankSortValue = (g) => (tab === "ar" ? (g.totalPiutang - g.totalDibayar) : rankMetricValueOf(g, rankMetric));
+      const sortedRows = Object.values(byGroup).sort((a, b) => rankSortValue(b) - rankSortValue(a) || a.label.localeCompare(b.label));
+      // Simpan ke cache (stale-while-revalidate) supaya pembukaan berikutnya
+      // / pindah tab ke kombinasi yg sama tampil instan.
+      prodArCacheSet(cacheKey, sortedRows, metaSellin);
       // Request lama (sudah ditimpa request lebih baru) - abaikan
       // hasilnya, jangan sentuh state sama sekali (lihat komentar
       // `regionSummaryReqRef` di atas).
       if (reqId !== regionSummaryReqRef.current) return;
-      setRegionSummary(Object.values(byGroup).sort((a, b) => rankSortValue(b) - rankSortValue(a) || a.label.localeCompare(b.label)));
+      setRegionSummary(sortedRows);
       // (groupOf key dipakai di atas utk match produksi per dse_code;
       // key bisa = dse_code sendiri saat summaryGroupBy === "dse")
     } catch (e) {
@@ -7537,7 +7649,6 @@ export default function DSE_ProdAR({ theme, profile, onBack, category = "dse", s
 
   const loadDseAndEntries = useCallback(async () => {
     const reqId = ++dseReqRef.current;
-    setLoadingDse(true);
     // FIX (lanjutan - lihat komentar di deklarasi dirtyRef/entriesRef di
     // atas): cuma aman mempertahankan draft yg belum disimpan kalau
     // KONTEKS tanggal entrinya SAMA dgn pemanggilan sebelumnya (filter
@@ -7555,6 +7666,25 @@ export default function DSE_ProdAR({ theme, profile, onBack, category = "dse", s
       });
       return merged;
     };
+    // Stale-while-revalidate (permintaan user - "nilai tabel tidak langsung
+    // berubah saat pindah cepat"): kalau kombinasi ini sudah pernah dibuka &
+    // masih segar, tampilkan dari cache SEKETIKA (merge draft yg belum
+    // disimpan), lalu tetap fetch terbaru di bawah utk revalidate. Cache
+    // dikosongkan tiap ada tulisan (lihat prodArCacheClearAll) jadi tetap
+    // akurat sesudah simpan/edit/hapus.
+    const dseCacheKey = JSON.stringify([isSPM, isMPX, regionFilter, branchFilter, partnerFilter, mcFilter, entryDate, isRangeMode, isRangeMode ? sortedSelectedDates : null, calViewMonth]);
+    const cachedDse = prodArDseCacheGet(dseCacheKey);
+    if (cachedDse) {
+      setDseList(cachedDse.dses);
+      setEntries(mergeWithDirtyDrafts(cachedDse.entriesMap));
+      if (!preserveDirtyDrafts) setDirty({});
+      setPrevAr(cachedDse.prevMap || {});
+      setProfilesMap(cachedDse.profilesMap || {});
+      setIdentity({});
+      setLoadingDse(!cachedDse.fresh);
+    } else {
+      setLoadingDse(true);
+    }
     try {
       let q = supabase.from("mf_dse_database").select("dse_code, dse_code_3id, ds_name, mc, branch, region, mdi, is_revoked, dse_status, join_date").eq("is_revoked", false).order("dse_code", { ascending: true });
       if (isSPM) {
@@ -7590,26 +7720,29 @@ export default function DSE_ProdAR({ theme, profile, onBack, category = "dse", s
       setDseList(dses);
 
       const codes = (dses || []).map((r) => r.dse_code);
+      // OPTIMASI (permintaan user - "loading masih lama, nilai tabel tidak
+      // langsung berubah saat pindah cepat"): info-per-periode (cuma utk popup
+      // "Informasi DSE", BUKAN angka penjualan utama) DULU di-AWAIT penuh (2
+      // round-trip ke Tokyo) SEBELUM fetch produksi -> bikin angka tabel telat
+      // tampil. Sekarang dijalankan PARALEL (fire-and-forget): fetch produksi
+      // di bawah langsung jalan, info-periode mengisi state-nya sendiri begitu
+      // selesai. Guard reqId tetap dipakai supaya hasil request lama ga numpuk.
       if (codes.length) {
-        // UPDATE (info-per-periode, lihat komentar di deklarasi
-        // infoPeriodsByDse): muat snapshot Informasi DSE per-bulan utk
-        // SEMUA dse_code yg lagi ditampilkan, dipaginasi sama spt query
-        // dseList di atas (jaga2 kalau datanya udah banyak ke depannya).
-        const periodRows = [];
-        for (let from = 0; ; from += PAGE) {
-          const { data: pageData, error: eInfoP } = await supabase
-            .from("mf_dse_info_periods").select("dse_code, period, ds_name, dse_status, join_date")
-            .in("dse_code", codes).order("period", { ascending: true })
-            .range(from, from + PAGE - 1);
-          if (eInfoP) { console.error("gagal muat mf_dse_info_periods:", eInfoP); break; }
-          periodRows.push(...(pageData || []));
-          if (!pageData || pageData.length < PAGE) break;
-        }
-        const periodsByDse = {};
-        periodRows.forEach((r) => {
-          (periodsByDse[r.dse_code] ||= []).push(r);
-        });
-        setInfoPeriodsByDse(periodsByDse);
+        (async () => {
+          const periodRows = [];
+          for (let from = 0; ; from += PAGE) {
+            const { data: pageData, error: eInfoP } = await supabase
+              .from("mf_dse_info_periods").select("dse_code, period, ds_name, dse_status, join_date")
+              .in("dse_code", codes).order("period", { ascending: true })
+              .range(from, from + PAGE - 1);
+            if (eInfoP) { console.error("gagal muat mf_dse_info_periods:", eInfoP); break; }
+            periodRows.push(...(pageData || []));
+            if (!pageData || pageData.length < PAGE) break;
+          }
+          const periodsByDse = {};
+          periodRows.forEach((r) => { (periodsByDse[r.dse_code] ||= []).push(r); });
+          if (reqId === dseReqRef.current) setInfoPeriodsByDse(periodsByDse);
+        })();
       } else {
         setInfoPeriodsByDse({});
       }
@@ -7620,45 +7753,34 @@ export default function DSE_ProdAR({ theme, profile, onBack, category = "dse", s
           // SP/Voucher/Saldo -> dijumlahkan. AR/Piutang bukan nilai kumulatif
           // (dia saldo), jadi dipakai ar_piutang pada tanggal TERCENTANG yg
           // paling baru per dse_code+brand (bukan dijumlah).
-          // BUGFIX (laporan user - "INHIL punya Ardi aja yg gak cocok, kalau
-          // dijumlahin daily ditotalin 2.198.000 tapi di full amount cuma
-          // 1.736.000, tanggal 30 nya gak masuk hitungan"): query ini SEBELUMNYA
-          // ga dipaginasi sama sekali (beda sama query dses/periodRows di atas
-          // yg udah dipaginasi pakai PAGE loop) - akibatnya kalau total baris
-          // (jumlah DSE x jumlah tanggal tercentang) ngelewatin limit default
-          // PostgREST/Supabase (1000 baris per request), baris PALING UJUNG
-          // (tanggal2 terakhir di bulan, krn di-order tanggal ascending)
-          // kepotong DIAM2 tanpa error - utk branch PEKANBARU penuh 1 bulan
-          // aja udah >1130 baris (>1000), jadi tanggal 30 ilang utk BANYAK DSE
-          // sekaligus, bukan cuma 1 DSE spt yg kelihatan dari 1 laporan user.
-          // Dipaginasi persis spt query lain di file ini (PAGE=1000 loop).
-          const PAGE_PROD = 1000;
-          const prod = [];
-          for (let from = 0; ; from += PAGE_PROD) {
-            const { data: prodPage, error: e2 } = await supabase
-              .from("mf_dse_prod_ar").select("*")
-              .in("tanggal", sortedSelectedDates).in("dse_code", codes)
-              .order("tanggal", { ascending: true })
-              .range(from, from + PAGE_PROD - 1);
-            if (e2) throw e2;
-            prod.push(...(prodPage || []));
-            if (!prodPage || prodPage.length < PAGE_PROD) break;
-          }
+          // OPTIMASI (permintaan user - "summary card saat full month masih
+          // sangat lama"): query ini SEBELUMNYA narik SEMUA baris harian
+          // mentah (select "*", jumlah baris = jumlah DSE x jumlah tanggal
+          // tercentang - bisa >1000 baris, makanya dulu dipaginasi PAGE loop
+          // - lihat riwayat bugfix INHIL di atas) lalu dijumlah manual di JS.
+          // Sekarang penjumlahan per dse_code dipindah ke DB lewat RPC
+          // `mf_dse_prod_ar_range_detail` (SECURITY INVOKER, tetap tunduk RLS
+          // yg sama) - baris yg dikirim ke browser cuma SEBANYAK JUMLAH DSE
+          // (bukan DSE x hari lagi). RPC ini juga menghitung ar_piutang/
+          // catatan/updated_at/uploaded_at/uploaded_by dari baris BER-TANGGAL
+          // PALING AKHIR (persis semantik "selalu ditimpa, baris terakhir yg
+          // menang" di versi lama), dan uploader_ids = semua uploaded_by unik
+          // di rentang tanggal tsb (persis cakupan uploaderIds versi lama).
+          const { data: prodSums, error: e2 } = await supabase.rpc("mf_dse_prod_ar_range_detail", {
+            p_codes: codes, p_dates: sortedSelectedDates,
+          });
+          if (e2) throw e2;
           const map = {};
           const uploaderIds = new Set();
-          (prod || []).forEach((r) => {
-            const acc = map[r.dse_code] || {
-              qty_sp: 0, nilai_sp: 0, nilai_fwa: 0, qty_saldo: 0, nilai_saldo: 0, qty_voucher: 0, nilai_voucher: 0,
-              ar_piutang: 0, ar_bayar: 0, catatan: "", updated_at: r.updated_at, uploaded_at: r.uploaded_at, uploaded_by: r.uploaded_by,
+          (prodSums || []).forEach((r) => {
+            map[r.dse_code] = {
+              qty_sp: fRaw(r.qty_sp), nilai_sp: fRaw(r.nilai_sp), nilai_fwa: fRaw(r.nilai_fwa),
+              qty_saldo: fRaw(r.qty_saldo), nilai_saldo: fRaw(r.nilai_saldo),
+              qty_voucher: fRaw(r.qty_voucher), nilai_voucher: fRaw(r.nilai_voucher),
+              ar_piutang: r.ar_piutang, ar_bayar: fRaw(r.ar_bayar), catatan: r.catatan || "",
+              updated_at: r.updated_at, uploaded_at: r.uploaded_at, uploaded_by: r.uploaded_by,
             };
-            acc.qty_sp += fRaw(r.qty_sp); acc.nilai_sp += fRaw(r.nilai_sp); acc.nilai_fwa += fRaw(r.nilai_fwa);
-            acc.qty_saldo += fRaw(r.qty_saldo); acc.nilai_saldo += fRaw(r.nilai_saldo);
-            acc.qty_voucher += fRaw(r.qty_voucher); acc.nilai_voucher += fRaw(r.nilai_voucher);
-            acc.ar_bayar += fRaw(r.ar_bayar);
-            acc.ar_piutang = r.ar_piutang; // selalu ditimpa -> baris terakhir (tanggal paling baru) yg menang
-            acc.updated_at = r.updated_at; acc.uploaded_at = r.uploaded_at; acc.uploaded_by = r.uploaded_by;
-            map[r.dse_code] = acc;
-            if (r.uploaded_by) uploaderIds.add(r.uploaded_by);
+            (r.uploader_ids || []).forEach((uid) => { if (uid) uploaderIds.add(uid); });
           });
           // BARU (permintaan user 2026-12-09 - Total Qty SP November di
           // Full Month harus tetap kelihatan setelah refresh halaman, bukan
@@ -7689,14 +7811,13 @@ export default function DSE_ProdAR({ theme, profile, onBack, category = "dse", s
           setEntries((prevE) => mergeWithDirtyDrafts(map));
           if (!preserveDirtyDrafts) setDirty({});
           setPrevAr({});
+          let pmRange = {};
           if (uploaderIds.size) {
             const { data: profs } = await supabase.from("profiles").select("id, full_name").in("id", Array.from(uploaderIds));
-            const pm = {};
-            (profs || []).forEach((p) => { pm[p.id] = p.full_name; });
-            setProfilesMap(pm);
-          } else {
-            setProfilesMap({});
+            (profs || []).forEach((p) => { pmRange[p.id] = p.full_name; });
           }
+          if (reqId === dseReqRef.current) setProfilesMap(pmRange);
+          prodArDseCacheSet(dseCacheKey, { dses, entriesMap: map, prevMap: {}, profilesMap: pmRange });
           setIdentity({});
           return;
         }
@@ -7748,14 +7869,13 @@ export default function DSE_ProdAR({ theme, profile, onBack, category = "dse", s
         });
         setPrevAr(prevMap);
 
+        let pmDaily = {};
         if (uploaderIds.size) {
           const { data: profs } = await supabase.from("profiles").select("id, full_name").in("id", Array.from(uploaderIds));
-          const pm = {};
-          (profs || []).forEach((p) => { pm[p.id] = p.full_name; });
-          setProfilesMap(pm);
-        } else {
-          setProfilesMap({});
+          (profs || []).forEach((p) => { pmDaily[p.id] = p.full_name; });
         }
+        if (reqId === dseReqRef.current) setProfilesMap(pmDaily);
+        prodArDseCacheSet(dseCacheKey, { dses, entriesMap: map, prevMap, profilesMap: pmDaily });
       } else {
         if (reqId !== dseReqRef.current) return;
         setEntries((preserveDirtyDrafts && Object.keys(dirtyRef.current).length) ? mergeWithDirtyDrafts({}) : {});
@@ -7773,7 +7893,16 @@ export default function DSE_ProdAR({ theme, profile, onBack, category = "dse", s
     }
   }, [isSPM, isMPX, regionFilter, branchFilter, partnerFilter, mcFilter, entryDate, isRangeMode, sortedSelectedDates]);
 
-  useEffect(() => { loadDseAndEntries(); }, [loadDseAndEntries]);
+  // OPTIMASI (permintaan user - "nilai tabel tidak langsung berubah saat
+  // berpindah cepat"): debounce ~160ms - kalau user klik2 cepat ganti
+  // periode/level/filter, load berat (loadDseAndEntries) yg tertunda dibatalkan
+  // dan HANYA yg terakhir yg jalan - mencegah antrian load numpuk yg bikin
+  // tabel sempat nampilin data lama bolak-balik. Pemanggilan LANGSUNG (tombol
+  // Refresh, sesudah simpan) tidak lewat sini jadi tetap seketika.
+  useEffect(() => {
+    const id = setTimeout(() => { loadDseAndEntries(); }, 160);
+    return () => clearTimeout(id);
+  }, [loadDseAndEntries]);
 
   // BARU (permintaan user - "dan ini sampai ke level DSE ya"): fetch
   // terpisah (bukan bagian loadDseAndEntries - sengaja diisolasi spy ga
@@ -8058,6 +8187,7 @@ export default function DSE_ProdAR({ theme, profile, onBack, category = "dse", s
             uploaded_by: profile?.id || null,
           };
           const { error } = await supabase.from("mf_dse_prod_ar").upsert([row], { onConflict: "tanggal,dse_code" });
+          prodArCacheClearAll(); // data berubah -> kosongkan cache biar ga tampil stale
           if (error) throw error;
           savedMoney = true;
         }
@@ -9396,6 +9526,7 @@ export default function DSE_ProdAR({ theme, profile, onBack, category = "dse", s
       const payload = staged.rows.map((r) => ({ ...r, uploaded_by: profile?.id || null, source_file: staged.fileName }));
       const { error } = await supabase.from("mf_dse_prod_ar").upsert(payload, { onConflict: "tanggal,dse_code" });
       if (error) throw error;
+      prodArCacheClearAll();
       showToast(`Berhasil disimpan — ${payload.length} baris.`, "ok");
       setStaged(null);
       loadDseAndEntries();
@@ -9573,15 +9704,30 @@ export default function DSE_ProdAR({ theme, profile, onBack, category = "dse", s
     const container = headerContainerRef.current;
     const measure = headerMeasureRef.current;
     if (!container || !measure || typeof ResizeObserver === "undefined") return undefined;
+    let raf = 0;
     const update = () => {
       const avail = container.clientWidth - 32; // padding "10px 16px" kiri+kanan .dseprod-header
+      // FIX (laporan user - "button atas pindah-pindah, saat direfresh rapi"):
+      // kalau container sempat terukur lebar <=0 (saat pindah sub-menu/mount/
+      // transisi, sebelum layout settle), JANGAN ambil keputusan - dulu
+      // avail jadi negatif -> measure.scrollWidth > avail SELALU true ->
+      // headerOverflow nyangkut true -> tombol turun ke baris 2 walau layar
+      // lebar, & ga ke-recompute sampai di-refresh. Skip; ResizeObserver
+      // bakal manggil lagi begitu lebar nyata tersedia.
+      if (avail <= 0) return;
       setHeaderOverflow(measure.scrollWidth > avail);
     };
-    update();
-    const ro = new ResizeObserver(update);
+    // Ukur SETELAH frame berikutnya (layout & font sudah settle) biar ga
+    // kebaca lebar transisi/0.
+    const schedule = () => { cancelAnimationFrame(raf); raf = requestAnimationFrame(update); };
+    schedule();
+    // Amati DUA2nya: container (lebar tersedia) & measure (lebar natural
+    // konten - bisa berubah saat label tanggal/periode dimuat async).
+    const ro = new ResizeObserver(schedule);
     ro.observe(container);
-    return () => ro.disconnect();
-  }, [entryDate, calViewMonth, periodMode]);
+    ro.observe(measure);
+    return () => { cancelAnimationFrame(raf); ro.disconnect(); };
+  }, [entryDate, calViewMonth, periodMode, category, tab, width, compareRollup]);
   // "apakah grup toggle+tanggal muat di row 1 di samping judul" - 100% dari
   // pengukuran DOM beneran (lihat effect di atas), bukan breakpoint pixel
   // yg ditebak. Dipakai jg di bawah (lihat pillFlexible) buat nentuin lebar
@@ -9940,7 +10086,7 @@ export default function DSE_ProdAR({ theme, profile, onBack, category = "dse", s
                 DSE" cuma ditampilkan utk isSPM - admin_partner/circle/
                 region cuma lihat Monitoring (tracking pengisian), tidak
                 bisa upload/kelola roster DSE. */}
-            {isSPM && (
+            {isSPM && !isViewOnly && (
               <div style={{ display: "flex", gap: 6, marginBottom: 16 }}>
                 <button onClick={() => setCcSubTab("monitor")}
                   style={{ display: "flex", alignItems: "center", gap: 6, padding: "8px 14px", borderRadius: 9, border: `1px solid ${ccSubTab === "monitor" ? t.blue : t.inputBd}`, background: ccSubTab === "monitor" ? t.blueBg : t.inputBg, color: ccSubTab === "monitor" ? t.blue : t.mid, fontSize: 12.5, fontWeight: 600, cursor: "pointer", fontFamily: FONT }}>
@@ -9952,7 +10098,7 @@ export default function DSE_ProdAR({ theme, profile, onBack, category = "dse", s
                 </button>
               </div>
             )}
-            {isSPM && ccSubTab === "database" ? (
+            {isSPM && !isViewOnly && ccSubTab === "database" ? (
               <SDP_DseDatabase theme={theme} profile={profile} />
             ) : (
               <DSE_ControlCenter theme={theme} profile={profile} />
@@ -10003,7 +10149,7 @@ export default function DSE_ProdAR({ theme, profile, onBack, category = "dse", s
           {tab !== "ar" && (
           <div style={{ display: "flex", alignItems: "center", gap: 2, height: 36, padding: 3 }}>
             <div style={{ height: 30, padding: "0 13px", display: "flex", alignItems: "center", fontSize: 12, fontWeight: 700, whiteSpace: "nowrap" }}>Daily</div>
-            <div style={{ height: 30, padding: "0 13px", display: "flex", alignItems: "center", fontSize: 12, fontWeight: 700, whiteSpace: "nowrap" }}>Full Month</div>
+            <div style={{ height: 30, padding: "0 13px", display: "flex", alignItems: "center", fontSize: 12, fontWeight: 700, whiteSpace: "nowrap" }}>Full Month (MTD)</div>
           </div>
           )}
           <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
@@ -10351,7 +10497,7 @@ export default function DSE_ProdAR({ theme, profile, onBack, category = "dse", s
               <div className="dseprod-controls" style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0, justifyContent: "flex-end" }}>
                 {tab !== "ar" && (
                 <div className="dseprod-modetoggle" style={{ display: "flex", alignItems: "center", gap: 2, height: 36, padding: 3, borderRadius: 10, background: t.sub, flexShrink: 0 }}>
-                  {[{ k: "tanggal", label: "Daily" }, { k: "bulan", label: "Full Month" }].map(({ k, label }) => {
+                  {[{ k: "tanggal", label: "Daily" }, { k: "bulan", label: "Full Month (MTD)" }].map(({ k, label }) => {
                     const dailyDisabled = k === "tanggal" && calViewMonth < DAILY_START_DATE.slice(0, 7);
                     return (
                     <button key={k} onClick={() => { if (dailyDisabled) return; runGuarded(() => switchPeriodMode(k)); }} className="dseprod-modetoggle-btn"
@@ -10377,7 +10523,7 @@ export default function DSE_ProdAR({ theme, profile, onBack, category = "dse", s
               <div className="dseprod-controls" style={{ display: "flex", alignItems: "center", gap: 8, flex: "1 1 auto", minWidth: 0, justifyContent: "flex-start" }}>
                 {tab !== "ar" && (
                 <div className="dseprod-modetoggle" style={{ display: "flex", alignItems: "center", gap: 2, height: 36, padding: 3, borderRadius: 10, background: t.sub, flexShrink: 0 }}>
-                  {[{ k: "tanggal", label: "Daily" }, { k: "bulan", label: "Full Month" }].map(({ k, label }) => {
+                  {[{ k: "tanggal", label: "Daily" }, { k: "bulan", label: "Full Month (MTD)" }].map(({ k, label }) => {
                     const dailyDisabled = k === "tanggal" && calViewMonth < DAILY_START_DATE.slice(0, 7);
                     return (
                     <button key={k} onClick={() => { if (dailyDisabled) return; runGuarded(() => switchPeriodMode(k)); }} className="dseprod-modetoggle-btn"
@@ -10444,7 +10590,7 @@ export default function DSE_ProdAR({ theme, profile, onBack, category = "dse", s
         <div style={{ padding: "10px 16px", display: "flex", alignItems: "center", gap: width < 400 ? 6 : 8, flexWrap: "nowrap" }}>
           {tab !== "ar" && (
           <div className="dseprod-modetoggle" style={{ display: "flex", alignItems: "center", gap: 2, height: width < 400 ? 36 : 44, padding: 3, borderRadius: 11, background: t.sub, flexShrink: 0 }}>
-            {[{ k: "tanggal", label: "Daily" }, { k: "bulan", label: "Full Month" }].map(({ k, label }) => {
+            {[{ k: "tanggal", label: "Daily" }, { k: "bulan", label: "Full Month (MTD)" }].map(({ k, label }) => {
               const dailyDisabled = k === "tanggal" && calViewMonth < DAILY_START_DATE.slice(0, 7);
               return (
               <button key={k} onClick={() => { if (dailyDisabled) return; runGuarded(() => switchPeriodMode(k)); }} className="dseprod-modetoggle-btn"
@@ -10699,7 +10845,7 @@ export default function DSE_ProdAR({ theme, profile, onBack, category = "dse", s
                 <Eye size={13} /> Tampilkan Kolom
               </button>
             )}
-            <button onClick={() => runGuarded(loadDseAndEntries)} title="Refresh" style={{ width: width >= 480 ? "auto" : 38, height: 38, borderRadius: 9, border: `1px solid ${t.inputBd}`, background: t.inputBg, color: t.mid, cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", gap: 7, padding: width >= 480 ? "0 14px" : 0, fontSize: 13, fontWeight: 700, fontFamily: FONT, flexShrink: 0, whiteSpace: "nowrap" }}>
+            <button onClick={() => runGuarded(() => { prodArCacheClearAll(); loadDseAndEntries(); })} title="Refresh" style={{ width: width >= 480 ? "auto" : 38, height: 38, borderRadius: 9, border: `1px solid ${t.inputBd}`, background: t.inputBg, color: t.mid, cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", gap: 7, padding: width >= 480 ? "0 14px" : 0, fontSize: 13, fontWeight: 700, fontFamily: FONT, flexShrink: 0, whiteSpace: "nowrap" }}>
               <RefreshCw size={14} className={loadingDse ? "spin" : ""} />
               {width >= 480 && "Refresh"}
             </button>
@@ -10946,7 +11092,7 @@ export default function DSE_ProdAR({ theme, profile, onBack, category = "dse", s
                     </button>
                   );
                 })()}
-                {periodMode === "bulan" && (
+                {periodMode === "bulan" && !isViewOnly && (
                   <button onClick={() => setSellinCompareOpen(true)} title="Upload data pembanding (Sell-in S100 IM3 & 3ID) & bandingkan dgn penjualan di app"
                     style={{ display: "flex", alignItems: "center", gap: 6, height: 32, padding: "0 10px", borderRadius: 8, border: `1px solid ${t.inputBd}`, background: t.inputBg, color: t.mid, fontSize: 11.5, fontWeight: 700, cursor: "pointer", fontFamily: FONT, whiteSpace: "nowrap" }}>
                     <Upload size={13} /> {width >= 700 && "Upload Data Pembanding"}
@@ -11341,7 +11487,7 @@ export default function DSE_ProdAR({ theme, profile, onBack, category = "dse", s
                       data totalActive/totalVacant yg SAMA persis dari
                       regionSummary (udah dihitung bareng, tinggal
                       ditampilin). */}
-                  <div style={{ display: "grid", gridTemplateColumns: tab === "ar" ? "44px 1.5fr 1fr 1fr 1fr 1fr" : (periodMode === "bulan" ? (compareRollup ? "44px 200px 130px 130px 150px 130px 150px 130px 150px 195px 150px 130px" : "44px 200px 130px 130px 130px 130px 130px 195px") : "44px 1.3fr repeat(6, 1fr)"), minWidth: (tab !== "ar" && periodMode === "bulan") ? (compareRollup ? 1689 : 1089) : undefined, gap: 0, padding: "11px 18px", background: t.sub, fontSize: 10.5, fontWeight: 600, color: t.mid, textTransform: "uppercase", letterSpacing: 0.3, whiteSpace: "nowrap" }}>
+                  <div style={{ display: "grid", gridTemplateColumns: tab === "ar" ? "44px 1.5fr 1fr 1fr 1fr 1fr" : (periodMode === "bulan" ? (compareRollup ? "44px 200px 130px 130px 150px 130px 150px 130px 150px 195px 150px 130px" : "44px minmax(160px,1.4fr) repeat(5, minmax(108px,1fr)) minmax(150px,1.2fr)") : "44px 1.3fr repeat(6, 1fr)"), minWidth: (tab !== "ar" && periodMode === "bulan") ? (compareRollup ? 1689 : 1089) : undefined, gap: 0, padding: "11px 18px", background: t.sub, fontSize: 10.5, fontWeight: 600, color: t.mid, textTransform: "uppercase", letterSpacing: 0.3, whiteSpace: "nowrap" }}>
                     <div style={{ display: "flex", alignItems: "center", height: "100%" }}>
                       <span>#</span>
                     </div>
@@ -11389,13 +11535,15 @@ export default function DSE_ProdAR({ theme, profile, onBack, category = "dse", s
                         {!compareRollup ? (
                           <>
                             {["sp", "fwa", "voucher", "saldo", "total"].map((v) => RANK_METRIC_OPTIONS.find((o) => o.v === v)).map((opt) => (
-                              <button key={opt.v} type="button" onClick={() => setRankMetric(opt.v)} title={`Urutkan Rank berdasarkan ${opt.label}`}
-                                style={{ textAlign: "right", display: "flex", flexDirection: "column", alignItems: "flex-end", justifyContent: "center", background: "none", border: "none", padding: 0, cursor: "pointer", fontFamily: FONT, color: rankMetric === opt.v ? t.teal : t.mid }}>
-                                <span style={{ display: "flex", alignItems: "center", gap: 3, fontSize: 10.5, fontWeight: 600, textTransform: "uppercase", letterSpacing: 0.3 }}>
-                                  <ArrowUpDown size={10} />
+                              <button key={opt.v} type="button" onClick={() => setRankMetric(opt.v)} title={`Urutkan berdasarkan ${opt.label}`}
+                                onMouseEnter={(e) => { if (rankMetric !== opt.v) e.currentTarget.style.background = t.sub; }}
+                                onMouseLeave={(e) => { e.currentTarget.style.background = "transparent"; }}
+                                style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", justifyContent: "center", gap: 1, padding: "3px 4px", borderRadius: 7, background: "transparent", border: "none", cursor: "pointer", fontFamily: FONT, transition: "background 0.12s" }}>
+                                <span style={{ display: "inline-flex", alignItems: "center", gap: 5, fontSize: 10.5, fontWeight: rankMetric === opt.v ? 800 : 700, textTransform: "uppercase", letterSpacing: 0.3, color: rankMetric === opt.v ? t.teal : t.mid }}>
                                   {opt.label}
+                                  <ArrowUpDown size={11} strokeWidth={2.2} color={rankMetric === opt.v ? t.teal : t.lo} />
                                 </span>
-                                <span style={{ fontWeight: 400, textTransform: "none", letterSpacing: 0, color: t.lo, marginTop: 1, fontSize: 10.5 }}>{periodColumnSubtitle}</span>
+                                <span style={{ fontWeight: 400, textTransform: "none", letterSpacing: 0, color: t.lo, marginTop: 1, fontSize: 10 }}>{periodColumnSubtitle}</span>
                               </button>
                             ))}
                           </>
@@ -11444,7 +11592,7 @@ export default function DSE_ProdAR({ theme, profile, onBack, category = "dse", s
                   </div>
                   {regionSummary.map((r, i) => (
                     <div key={r.key} onClick={() => drillInto(r.label)} title={`Lihat detail ${summaryGroupLabel} ${r.label}`}
-                      style={{ display: "grid", gridTemplateColumns: tab === "ar" ? "44px 1.5fr 1fr 1fr 1fr 1fr" : (periodMode === "bulan" ? (compareRollup ? "44px 200px 130px 130px 150px 130px 150px 130px 150px 195px 150px 130px" : "44px 200px 130px 130px 130px 130px 130px 195px") : "44px 1.3fr repeat(6, 1fr)"), minWidth: (tab !== "ar" && periodMode === "bulan") ? (compareRollup ? 1689 : 1089) : undefined, gap: 0, padding: "14px 18px", borderTop: i === 0 ? "none" : `1px solid ${t.line}`, cursor: "pointer", fontSize: 13, fontVariantNumeric: "tabular-nums", transition: "background 0.12s", background: i === 0 ? t.tealBg : "transparent", whiteSpace: "nowrap" }}
+                      style={{ display: "grid", gridTemplateColumns: tab === "ar" ? "44px 1.5fr 1fr 1fr 1fr 1fr" : (periodMode === "bulan" ? (compareRollup ? "44px 200px 130px 130px 150px 130px 150px 130px 150px 195px 150px 130px" : "44px minmax(160px,1.4fr) repeat(5, minmax(108px,1fr)) minmax(150px,1.2fr)") : "44px 1.3fr repeat(6, 1fr)"), minWidth: (tab !== "ar" && periodMode === "bulan") ? (compareRollup ? 1689 : 1089) : undefined, alignItems: "center", gap: 0, padding: "14px 18px", borderTop: i === 0 ? "none" : `1px solid ${t.line}`, cursor: "pointer", fontSize: 13, fontVariantNumeric: "tabular-nums", transition: "background 0.12s", background: i === 0 ? t.tealBg : "transparent", whiteSpace: "nowrap" }}
                       onMouseEnter={(e) => { e.currentTarget.style.background = t.sub; }}
                       onMouseLeave={(e) => { e.currentTarget.style.background = i === 0 ? t.tealBg : "transparent"; }}>
                       <div style={{ display: "flex", alignItems: "center", justifyContent: "center" }}>
@@ -11476,7 +11624,22 @@ export default function DSE_ProdAR({ theme, profile, onBack, category = "dse", s
                               Selisih (SEMUA as of tanggal yg sama). */}
                           {!compareRollup ? (
                             <>
-                              <div style={{ textAlign: "right", fontWeight: 700 }}>Rp {fmtID(r.nilaiSp)}</div>
+                              {/* UPDATE (permintaan user - "qty sp harusnya
+                                  ada di semua level tidak hanya di level dse,
+                                  dan buat UI qty sp lebih baik & terhighlight
+                                  rapi"): r.qtySp SUDAH diagregasi per-grup
+                                  (lihat byGroup/RPC mf_dse_prod_ar_group_sum) -
+                                  dulu cuma ditampilin di roster level DSE.
+                                  Sekarang ditampilkan di SEMUA level grup
+                                  (Partner/Region/Area/District) sbg pill teal
+                                  di bawah nominal SP. */}
+                              <div style={{ textAlign: "right", display: "flex", flexDirection: "column", alignItems: "flex-end", justifyContent: "center", gap: 3 }}>
+                                <span style={{ fontWeight: 700 }}>Rp {fmtID(r.nilaiSp)}</span>
+                                <span title="Jumlah Qty SP" style={{ display: "inline-flex", alignItems: "center", gap: 4, fontSize: 11, fontWeight: 800, color: "#fff", background: t.teal, borderRadius: 999, padding: "2px 9px", letterSpacing: 0.2, fontVariantNumeric: "tabular-nums", lineHeight: 1.5, boxShadow: t.shadowSm }}>
+                                  <span style={{ fontWeight: 700, opacity: 0.92, textTransform: "uppercase", fontSize: 9, letterSpacing: 0.5 }}>Qty</span>
+                                  {fmtID(r.qtySp)}
+                                </span>
+                              </div>
                               <div style={{ textAlign: "right", fontWeight: 700 }}>Rp {fmtID(r.nilaiFwa)}</div>
                               <div style={{ textAlign: "right", fontWeight: 700 }}>Rp {fmtID(r.nilaiVoucher)}</div>
                               <div style={{ textAlign: "right", fontWeight: 700 }}>Rp {fmtID(r.nilaiSaldo)}</div>
@@ -12150,7 +12313,7 @@ export default function DSE_ProdAR({ theme, profile, onBack, category = "dse", s
               style={{ position: "absolute", top: 16, right: 16, width: 32, height: 32, borderRadius: 8, border: `1px solid ${t.inputBd}`, background: t.inputBg, color: t.mid, cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center" }}>
               <X size={16} />
             </button>
-            <AdminDseSellinCompare theme={d ? "dark" : "light"} onUploaded={() => loadRegionSummary()} initialPeriod={calViewMonth.slice(0, 7)} />
+            <AdminDseSellinCompare theme={d ? "dark" : "light"} onUploaded={() => { prodArCacheClearAll(); loadRegionSummary(); }} initialPeriod={calViewMonth.slice(0, 7)} />
           </div>
         </div>,
         document.body
