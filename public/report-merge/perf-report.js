@@ -246,6 +246,7 @@
     var mh = -1;
     for (var i = 0; i < Math.min(rows.length, 15); i++) {
       var t = (rows[i] || []).map(norm);
+      if (t.indexOf('EMAIL_TO') >= 0) return null;
       if (t.some(function (c) { return /EMAIL/.test(c); }) && t.some(isNameCol)) { mh = i; break; }
     }
     if (mh < 0) return null;
@@ -321,8 +322,13 @@
     // Penerima: email Internal Sales (bila dipilih) didahulukan, lalu Master_Mapping.
     d.map = [];
     if (src.isEmail) {
+      // Bisa sheet peserta (NAME + EMAIL) atau sheet berformat Master_Mapping (EMAIL_TO, TYPE INTERNAL SALES).
       var em = parseIsEmail(src.isEmail);
-      if (!em) throw new Error('Sheet Email Internal Sales tidak punya kolom NAME dan EMAIL di 15 baris pertama.');
+      if (!em) {
+        var mmIs = src.isEmail === src.map ? [] : parseMasterMapping(src.isEmail);
+        if (!mmIs) throw new Error('Sheet Email Internal Sales tidak punya kolom NAME + EMAIL atau EMAIL_TO di 15 baris pertama.');
+        em = mmIs.map(function (m) { return norm(m.TYPE) ? m : Object.assign({}, m, { TYPE: 'INTERNAL SALES' }); });
+      }
       d.map = d.map.concat(em);
     }
     if (src.map) {
@@ -976,6 +982,7 @@
     '.pf-ssel .btn-sm{ padding:4px 10px; font-size:12px; }',
     '.pf-sres{ font-size:12px; font-weight:600; } .pf-sres.ok{ color:var(--teal-d, #27A093); } .pf-sres.bad{ color:var(--red); }',
     '.pf-factions{ display:flex; gap:12px; align-items:center; margin-top:12px; padding-top:12px; border-top:1px solid var(--line); }',
+    '.pf-auto{ display:inline-block; margin-left:6px; padding:1px 7px; border-radius:999px; font-size:10.5px; font-weight:600; vertical-align:1px; background:rgba(50,188,173,.14); color:var(--teal-d, #27A093); }',
     '.pf-fwarn{ display:block; font-size:12.5px; color:var(--ink2); background:rgba(255,203,5,.12); }',
     '@media (max-width:720px){ .pf-slot{ grid-template-columns:1fr; } }',
     '.pf-cards{ display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:12px; }',
@@ -1352,14 +1359,20 @@
         ents[u8text(cd.subarray(p + 46, p + 46 + n))] = { m: dv.getUint16(p + 10, true), cs: dv.getUint32(p + 20, true), lo: dv.getUint32(p + 42, true) };
         p += 46 + n + x + c;
       }
+      var dataStart = function (en) {
+        return sliceBuf(file, en.lo, en.lo + 30).then(function (lh) {
+          var ldv = new DataView(lh.buffer, lh.byteOffset, lh.byteLength);
+          return en.lo + 30 + ldv.getUint16(26, true) + ldv.getUint16(28, true);
+        });
+      };
       return {
         has: function (name) { return !!ents[name]; },
+        entry: function (name) { return ents[name] || null; },
+        dataStart: dataStart,
         get: function (name) {
           var en = ents[name];
           if (!en) return Promise.resolve(null);
-          return sliceBuf(file, en.lo, en.lo + 30).then(function (lh) {
-            var ldv = new DataView(lh.buffer, lh.byteOffset, lh.byteLength);
-            var st = en.lo + 30 + ldv.getUint16(26, true) + ldv.getUint16(28, true);
+          return dataStart(en).then(function (st) {
             return sliceBuf(file, st, st + en.cs);
           }).then(function (d) {
             if (en.m === 0) return d;
@@ -1429,12 +1442,12 @@
   var SLOTS = [
     { k: 'isSum', label: 'Internal Sales — ringkasan', desc: 'Sheet berblok Circle / Region / Area / Cluster. Contoh: <b>REPORT!!!</b> di file Skor Internal Sales.' },
     { k: 'isPeople', multi: true, label: 'Internal Sales — per sales', desc: 'Sheet per orang, bisa lebih dari satu. Contoh: <b>SKOR DSO</b> dan <b>SKOR DSP</b>.' },
-    { k: 'isEmail', label: 'Email Internal Sales', desc: 'Sheet berisi NAME, ROLE, TERRITORY, REGION, EMAIL untuk HOR / HOA / sales. Contoh: <b>PARTICIPANT INTERNAL SALES</b>.' },
+    { k: 'isEmail', label: 'Email Internal Sales', desc: 'Sheet berisi NAME + EMAIL untuk HOR / HOA / sales, mis. <b>PARTICIPANT INTERNAL SALES</b>. Boleh dikosongkan kalau email Internal Sales sudah ada di Master_Mapping.' },
     { k: 'mdi', label: 'MDI', desc: 'Sheet per partner + area berisi ach KPI dan SCORE. Contoh: <b>REPORT!!!</b> di file SLA MDI.' },
     { k: 'sdp', label: 'SDP', desc: 'Sheet per ID MIM3 / 3KIOSK berisi ach KPI dan SCORE. Contoh: <b>REPORT!!!</b> di file SLA SDP.' },
     { k: 'map', label: 'Master_Mapping (To / Cc)', desc: 'Sheet berkolom EMAIL_TO / EMAIL_CC untuk penerima MDI &amp; SDP.' },
   ];
-  var PICK_KEY = 'perfReportFolderPick';
+  var PICK_KEY = 'perfReportFolderPick2';
   var F = { files: [], sel: {}, folder: '' };
   P.folder = F;
   var fmtSize = function (b) { return b >= 1048576 ? (b / 1048576).toFixed(1).replace('.', ',') + ' MB' : Math.max(1, Math.round(b / 1024)) + ' KB'; };
@@ -1442,7 +1455,7 @@
 
   function buildStep1() {
     var hint = document.querySelector('#step1 > p.hint');
-    if (hint) hint.innerHTML = 'Pilih <b>folder</b> berisi file sumber apa adanya (mis. SLA DSE, Skor Internal Sales &amp; KAM, SLA MDI, SLA SDP). Semua file Excel di folder itu beserta sheet-nya akan tampil, lalu kamu pilih sendiri sheet mana untuk tiap bagian laporan. File dibaca di browser, tidak diunggah ke server.';
+    if (hint) hint.innerHTML = 'Pilih <b>folder</b> berisi file sumber apa adanya (mis. SLA DSE, Skor Internal Sales &amp; KAM, SLA MDI, SLA SDP). Semua file Excel di folder itu beserta sheet-nya akan tampil, lalu SandraHub otomatis mengenali sheet Internal Sales, MDI, SDP, dan Master_Mapping, langsung membacanya, dan membuka Tahap 2. Pilihan sheet tetap bisa diubah di sini. File dibaca di browser, tidak diunggah ke server.';
     var h2 = document.querySelector('#step1 .panel-head h2');
     if (h2) h2.textContent = '1. Upload folder data';
     var dz = document.getElementById('dropzone');
@@ -1501,6 +1514,8 @@
       return { file: f, name: f.name, path: F.folder && p.indexOf(F.folder + '/') === 0 ? p.slice(F.folder.length + 1) : p, size: f.size, sheets: null, err: '' };
     });
     F.sel = {};
+    F.auto = null;
+    F.status = '';
     F.result = null;
     document.getElementById('pfDropCta').textContent = 'Klik untuk ganti folder';
     document.getElementById('pfDrop').classList.add('has-file');
@@ -1509,11 +1524,164 @@
     F.files.reduce(function (pr, fe) {
       return pr.then(function () {
         return listSheets(fe.file).then(function (s) { fe.sheets = s; }, function (err) { fe.sheets = []; fe.err = 'Tidak bisa dibaca: ' + (err && err.message || err); }).then(function () {
-          if (F.files.every(function (x) { return x.sheets; })) restorePick();
           renderFolder();
         });
       });
-    }, Promise.resolve());
+    }, Promise.resolve()).then(function () {
+      // Sheet dikenali otomatis; pilihan terakhir pengguna (file + sheet yang sama) didahulukan.
+      return autoDetect().then(function (auto) {
+        F.auto = auto;
+        F.sel = Object.assign({}, auto);
+        restorePick();
+        F.status = '';
+        renderFolder();
+        var ada = ['isSum', 'isPeople', 'mdi', 'sdp'].some(function (k) { return [].concat(F.sel[k] || []).filter(Boolean).length; });
+        if (ada) readSelected(true);
+        else toast('Sheet Internal Sales / MDI / SDP tidak dikenali otomatis. Silakan pilih manual di bawah.');
+      });
+    });
+  }
+
+  /* ============ Deteksi otomatis sheet per bagian ============
+   * Tiap sheet cukup diintip ±400 KB XML pertamanya (beberapa puluh baris), lalu dinilai
+   * dari isi header-nya. Pengguna tetap bisa mengubah pilihan di Tahap 1.
+   */
+  var PEEK_BYTES = 150000;
+  function inflateHead(file, st, cs, method, limit) {
+    if (method === 0) return sliceBuf(file, st, Math.min(st + cs, st + limit));
+    var rd = file.slice(st, st + cs).stream().pipeThrough(new DecompressionStream('deflate-raw')).getReader();
+    var parts = [], n = 0;
+    return (function next() {
+      return rd.read().then(function (r) {
+        if (!r.done) { parts.push(r.value); n += r.value.length; }
+        if (r.done || n >= limit) {
+          if (!r.done) rd.cancel().catch(function () {});
+          var out = new Uint8Array(n), o = 0;
+          parts.forEach(function (p) { out.set(p, o); o += p.length; });
+          return out;
+        }
+        return next();
+      });
+    })();
+  }
+  // Intip semua sheet satu file -> { namaSheet: baris-baris awal }
+  function peekFile(file) {
+    return zipOpen(file).then(function (z) {
+      if (!z.entry) throw new Error('bukan xlsx');
+      return Promise.all(['xl/workbook.xml', 'xl/_rels/workbook.xml.rels', '[Content_Types].xml', '_rels/.rels', 'xl/styles.xml', 'xl/sharedStrings.xml'].map(z.get)).then(function (r) {
+        if (!r[0] || !r[1] || !r[2]) throw new Error('bukan xlsx');
+        var wbx = u8text(r[0]), rels = u8text(r[1]);
+        var tags = wbx.match(/<sheet\b[^>]*>/g) || [];
+        var targets = tags.map(function (t) {
+          var rel = (rels.match(/<Relationship\b[^>]*>/g) || []).filter(function (x) { return attr(x, 'Id') === attr(t, 'r:id'); })[0];
+          var tg = rel && attr(rel, 'Target');
+          return tg ? (tg.charAt(0) === '/' ? tg.slice(1) : 'xl/' + tg.replace(/^\.\//, '')) : null;
+        });
+        return targets.reduce(function (pr, tg) {
+          return pr.then(function (acc) {
+            var en = tg && z.entry(tg);
+            if (!en) { acc.push(null); return acc; }
+            return z.dataStart(en).then(function (st) { return inflateHead(file, st, en.cs, en.m, PEEK_BYTES); }).then(function (u8) {
+              var x = u8text(u8);
+              // Cukup 40 baris pertama untuk mengenali header.
+              var pos = -1;
+              for (var k = 0; k < 40; k++) { var nx = x.indexOf('</row>', pos + 1); if (nx < 0) break; pos = nx; }
+              if (k === 40) x = x.slice(0, pos + 6);
+              if (x.indexOf('</sheetData>') < 0 && !/<sheetData\s*\/>/.test(x)) {
+                var cut = x.lastIndexOf('</row>');
+                x = cut < 0 ? x.replace(/<sheetData>[\s\S]*$/, '') + '<sheetData/></worksheet>' : x.slice(0, cut + 6) + '</sheetData></worksheet>';
+              }
+              acc.push(new TextEncoder().encode(x));
+              return acc;
+            });
+          });
+        }, Promise.resolve([])).then(function (bodies) {
+          var files = { 'xl/workbook.xml': new TextEncoder().encode(wbx.replace(/<definedNames>[\s\S]*?<\/definedNames>/, '')), 'xl/_rels/workbook.xml.rels': r[1], '_rels/.rels': r[3] };
+          if (r[4]) files['xl/styles.xml'] = r[4];
+          if (r[5]) files['xl/sharedStrings.xml'] = r[5];
+          targets.forEach(function (tg, i) { if (tg) files[tg] = bodies[i] || new TextEncoder().encode('<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData/></worksheet>'); });
+          files['[Content_Types].xml'] = new TextEncoder().encode(u8text(r[2]).replace(/<Override\b[^>]*\/>/g, function (m) { var pn = attr(m, 'PartName'); return pn && files[pn.replace(/^\//, '')] ? m : ''; }));
+          var cfb = XLSX.CFB.utils.cfb_new({ type: 'zip' });
+          Object.keys(files).forEach(function (n) { if (files[n]) XLSX.CFB.utils.cfb_add(cfb, n, files[n]); });
+          var wb = XLSX.read(XLSX.CFB.write(cfb, { fileType: 'zip', type: 'array', compression: false }), { type: 'array', sheetRows: 40, cellFormula: false, cellHTML: false, cellText: false });
+          var o = {};
+          wb.SheetNames.forEach(function (n) { o[n] = toRows(wb.Sheets[n]); });
+          return o;
+        });
+      });
+    }).catch(function () {
+      // .xls / .xlsb / zip64: baca biasa, 40 baris pertama saja.
+      return file.arrayBuffer().then(function (b) {
+        var wb = XLSX.read(new Uint8Array(b), { type: 'array', sheetRows: 40 });
+        var o = {};
+        wb.SheetNames.forEach(function (n) { o[n] = toRows(wb.Sheets[n]); });
+        return o;
+      });
+    });
+  }
+  function headRowWith(rows, test) {
+    for (var i = 0; i < Math.min(rows.length, 15); i++) { var t = (rows[i] || []).map(norm); if (test(t)) return { i: i, t: t }; }
+    return null;
+  }
+  // Nilai kecocokan sheet untuk tiap bagian (0 = tidak cocok).
+  function classify(rows, name) {
+    var nm = norm(name), sc = {};
+    if (!rows || !rows.length) return sc;
+    var blocks = 0, firstBlock = -1;
+    for (var i = 0; i < rows.length - 1; i++) if (isHeaderAt(rows, i)) { blocks++; if (firstBlock < 0) firstBlock = i; }
+    var isRep = /REPORT/.test(nm);
+    if (blocks >= 2) sc.isSum = 10 + (isRep ? 2 : 0);
+    if (blocks === 1) {
+      var h = (rows[firstBlock] || []).map(norm), firstKpi = h.findIndex(function (c) { return kpiOf(c); });
+      var dims = h.slice(0, firstKpi < 0 ? h.length : firstKpi);
+      var roleC = dims.indexOf('ROLE'), data = rows[firstBlock + 2] || [];
+      var pimpinan = /HOA|HOR|HOC|KAM/.test(nm) || (roleC >= 0 && /^(HOA|HOR|HOC|KAM)$/.test(norm(data[roleC])));
+      if (dims.some(isNameCol) && !pimpinan) sc.isPeople = 5 + (/SKOR|SCORE/.test(nm) ? 5 : 0);
+    }
+    var mh = headRowWith(rows, function (t) { return t.indexOf('EMAIL_TO') >= 0; });
+    if (mh) sc.map = 10 + (/MAPPING/.test(nm) ? 2 : 0);
+    var eh = headRowWith(rows, function (t) { return t.some(isNameCol) && t.some(function (c) { return /^(EMAIL|E-MAIL)$/.test(c); }); });
+    if (eh && !mh) sc.isEmail = 5 + (/PARTICIPANT|PESERTA/.test(nm) ? 5 : 0);
+    var flat = function (re) {
+      var fh = headRowWith(rows, function (t) { return t.some(function (c) { return re.test(c); }) && t.some(function (c) { return kpiOf(c) === 'score'; }); });
+      if (!fh) return 0;
+      var kpis = KPIS.filter(function (k) { return fh.t.some(function (c) { return kpiOf(c) === k.id; }); }).length;
+      if (kpis < 2) return 0;
+      var lebar = fh.t.filter(Boolean).length;
+      return 5 + (isRep ? 4 : 0) + (lebar > 18 ? -3 : 0);
+    };
+    var m = flat(/PARTNER_NAME/); if (m > 0) sc.mdi = m + (/^MDI$/.test(nm) ? 3 : 0);
+    var s = flat(/^ID_MIM3$/); if (s > 0) sc.sdp = s + (/^SDP$/.test(nm) ? 3 : 0);
+    return sc;
+  }
+  function autoDetect() {
+    var cand = {};
+    SLOTS.forEach(function (s) { cand[s.k] = []; });
+    return F.files.reduce(function (pr, fe, i) {
+      return pr.then(function () {
+        if (!fe.sheets || !fe.sheets.length) return;
+        F.status = 'Mengenali isi ' + fe.path + '…';
+        renderFolder();
+        return peekFile(fe.file).then(function (o) {
+          fe.sheets.forEach(function (sh) {
+            var sc = classify(o[sh.name], sh.name);
+            Object.keys(sc).forEach(function (k) { cand[k].push({ v: i + '::' + sh.name, sc: sc[k], file: i }); });
+          });
+        }, function () { /* file tidak bisa diintip: lewati */ });
+      });
+    }, Promise.resolve()).then(function () {
+      var auto = {};
+      SLOTS.forEach(function (s) {
+        var list = cand[s.k].sort(function (a, b) { return b.sc - a.sc; });
+        if (!list.length) return;
+        if (s.multi) {
+          // Sheet per sales: semua sheet bernilai tertinggi dari file yang sama (mis. SKOR DSO + SKOR DSP).
+          auto[s.k] = list.filter(function (c) { return c.sc === list[0].sc && c.file === list[0].file; }).map(function (c) { return c.v; });
+        } else auto[s.k] = list[0].v;
+      });
+      // Daftar email Internal Sales sudah ikut di Master_Mapping (TYPE INTERNAL SALES) bila tidak ada sheet peserta.
+      return auto;
+    });
   }
 
   // Pilihan terakhir diingat per nama file + nama sheet (localStorage browser ini).
@@ -1552,19 +1720,20 @@
   function renderFolder() {
     var body = document.getElementById('pfFolderBody');
     if (!F.files.length) { body.innerHTML = ''; return; }
-    var loading = F.files.some(function (fe) { return !fe.sheets; });
-    var h = '<div class="pf-fsec"><div class="pf-fhead"><b>' + (F.folder ? '📁 ' + esc(F.folder) : 'File terpilih') + '</b><span>' + F.files.length + ' file Excel' + (loading ? ' · membaca daftar sheet…' : '') + '</span></div>'
+    var loading = F.files.some(function (fe) { return !fe.sheets; }) || !!F.status;
+    var h = '<div class="pf-fsec"><div class="pf-fhead"><b>' + (F.folder ? '📁 ' + esc(F.folder) : 'File terpilih') + '</b><span>' + F.files.length + ' file Excel' + (F.status ? ' · ' + esc(F.status) : loading ? ' · membaca daftar sheet…' : '') + '</span></div>'
       + '<div class="pf-flist">' + F.files.map(function (fe) {
         return '<div class="pf-frow"><div class="pf-fname"><span class="xlsx-icon pf-xi">' + esc(fe.name.split('.').pop().toUpperCase().slice(0, 4)) + '</span><div><div class="xlsx-name">' + esc(fe.path) + '</div><div class="xlsx-sub">' + fmtSize(fe.size)
           + (fe.sheets ? (fe.err ? ' · <span class="pf-ferr">' + esc(fe.err) + '</span>' : ' · ' + fe.sheets.length + ' sheet') : ' · membaca…') + '</div></div></div>'
           + (fe.sheets && fe.sheets.length ? '<div class="pf-fsheets">' + fe.sheets.map(function (s) { return '<span' + (s.hidden ? ' class="h"' : '') + '>' + esc(s.name) + '</span>'; }).join('') + '</div>' : '') + '</div>';
       }).join('') + '</div></div>';
     if (!loading) {
-      h += '<div class="pf-fsec"><div class="pf-fhead"><b>Pilih sheet untuk tiap bagian</b><span>Kosongkan bagian yang tidak dipakai. Pilihan terakhir diingat untuk nama file yang sama.</span></div><div class="pf-slots">'
+      h += '<div class="pf-fsec"><div class="pf-fhead"><b>Sheet untuk tiap bagian</b><span>Dipilih otomatis dari isi file. Ubah kalau perlu, lalu klik Baca data.</span></div><div class="pf-slots">'
         + SLOTS.map(function (s) {
           var vals = s.multi ? (F.sel[s.k] && F.sel[s.k].length ? F.sel[s.k] : ['']) : [F.sel[s.k] || ''];
           var res = F.result && F.result[s.k];
-          return '<div class="pf-slot"><div class="pf-slab"><b>' + s.label + '</b><small>' + s.desc + '</small></div><div class="pf-ssel">'
+          var isAuto = F.auto && JSON.stringify([].concat(F.auto[s.k] || [])) === JSON.stringify([].concat(F.sel[s.k] || [])) && [].concat(F.sel[s.k] || []).filter(Boolean).length;
+          return '<div class="pf-slot"><div class="pf-slab"><b>' + s.label + (isAuto ? ' <span class="pf-auto">otomatis</span>' : '') + '</b><small>' + s.desc + '</small></div><div class="pf-ssel">'
             + vals.map(function (v, n) {
               return '<div class="pf-sline"><select data-slot="' + s.k + '" data-n="' + n + '">' + sheetOptions(v) + '</select>'
                 + (s.multi && vals.length > 1 ? '<button type="button" class="btn btn-secondary btn-sm" data-del="' + s.k + '" data-n="' + n + '" title="Hapus">✕</button>' : '') + '</div>';
@@ -1590,7 +1759,7 @@
     document.getElementById('pfReadBtn').onclick = readSelected;
   }
 
-  function readSelected() {
+  function readSelected(otomatis) {
     var picks = {};
     SLOTS.forEach(function (s) { picks[s.k] = [].concat(F.sel[s.k] || []).filter(Boolean).map(splitVal).filter(Boolean); });
     if (!picks.isSum.length && !picks.isPeople.length && !picks.mdi.length && !picks.sdp.length) { toast('Pilih minimal satu sheet data: Internal Sales, MDI, atau SDP.'); return; }
@@ -1625,10 +1794,11 @@
       renderFolder();
       document.getElementById('pfReadMsg').textContent = 'Selesai dalam ' + ((Date.now() - t0) / 1000).toFixed(1).replace('.', ',') + ' detik.';
       loaded(d);
+      if (otomatis) toast('Sheet dikenali otomatis dari folder. Kalau ada yang keliru, kembali ke Tahap 1 untuk mengubahnya.');
     }).catch(function (err) {
       btn.disabled = false;
       msg.textContent = '';
-      toast('Gagal membaca: ' + (err && err.message || err));
+      toast((otomatis ? 'Pilihan otomatis belum pas — ' : 'Gagal membaca: ') + (err && err.message || err) + (otomatis ? ' Silakan cek pilihan sheet di bawah.' : ''));
     });
   }
 
