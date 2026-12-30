@@ -13,7 +13,7 @@ const TEAL  = "#32BCAD";
 const RED   = "#ED1C24";
 const MAGA  = "#C6168D";
 
-const ROLE_LABEL = { cse_rse: "CSE / RSE", bsm: "BSM", pic_region: "PIC Region", spm_sumatera: "SPM Sumatera", internal_ioh: "Internal IOH", admin_mc: "Admin MC", admin_area: "Admin Area", admin_partner: "Partner Level", admin_circle: "Circle", admin_region: "Region Level" };
+const ROLE_LABEL = { cse_rse: "CSE / RSE", bsm: "BSM", pic_region: "PIC Region", spm_sumatera: "SPM Sumatera", internal_ioh: "Internal IOH", admin_mc: "Admin MC", admin_area: "Admin Area", admin_partner: "Partner Level", admin_circle: "Monitoring Circle", admin_region: "Region Level", monitoring_area: "Monitoring Area", monitoring_region: "Monitoring Region", monitoring_district: "Monitoring District" };
 
 const mk = (d) => ({
   bg:      d ? "#0A0A0B" : "#F4F4F6",
@@ -144,6 +144,19 @@ function SandraLoginInner() {
           return;
         }
       }
+      // ROLE MONITORING (view-only HOA/HOR/DSO-DSP) - didaftarkan lewat panel/
+      // Excel ke mf_monitoring_participant. Deteksi di sini supaya mereka juga
+      // dapat jalur OTP (pola sama dgn admin level di atas).
+      const { data: monLookup } = await supabase.rpc("mf_monitoring_login_lookup", { p_email: email });
+      if (monLookup?.found) {
+        setDetected({ source: "monitoring", role: "monitoring_" + monLookup.level, scope: monLookup.scope });
+        const otpRes = await fetch("/api/send-otp", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email }) });
+        const otpJson = await otpRes.json();
+        if (!otpRes.ok || !otpJson.success) { setErrMsg(otpJson.error || "Gagal mengirim kode OTP."); setCheckingEmail(false); return; }
+        setCheckingEmail(false);
+        setStage("otp");
+        return;
+      }
     } catch { /* bukan role OTP manapun / RPC gagal — lanjut cek jalur password di bawah */ }
     try {
       const { data } = await supabase.rpc("sdp_login_lookup", { p_email: email });
@@ -237,6 +250,7 @@ function SandraLoginInner() {
       try { await supabase.rpc("mf_dse_admin_area_login_apply", { p_email: email }); } catch { /* best-effort */ }
       try { await supabase.rpc("mf_dse_admin_circle_login_apply", { p_email: email }); } catch { /* best-effort */ }
       try { await supabase.rpc("mf_dse_admin_region_login_apply", { p_email: email }); } catch { /* best-effort */ }
+      try { await supabase.rpc("mf_monitoring_login_apply", { p_email: email }); } catch { /* best-effort */ }
       try { await supabase.rpc("mf_dse_admin_mc_login_apply", { p_email: email }); } catch { /* best-effort */ }
       try { await supabase.rpc("mf_dse_admin_partner_login_apply", { p_email: email }); } catch { /* best-effort */ }
       router.refresh();

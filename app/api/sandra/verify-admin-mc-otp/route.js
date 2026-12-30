@@ -104,11 +104,38 @@ export async function POST(req) {
       const { data } = await supabaseAdmin.rpc("mf_dse_admin_region_lookup", { p_email: cleanEmail });
       regionLookup = data;
     }
+    // ROLE MONITORING (view-only HOA/HOR/DSO-DSP) - email didaftarkan lewat
+    // panel/Excel ke mf_monitoring_participant, bukan mapping admin. Cek juga
+    // di sini (pakai lookup TANPA guard SPM) supaya mereka bisa login OTP.
+    let monitoringLookup = null;
     if (!mcLookup?.found && !areaLookup?.found && !partnerLookup?.found && !circleLookup?.found && !regionLookup?.found) {
+      const { data } = await supabaseAdmin.rpc("mf_monitoring_login_lookup", { p_email: cleanEmail });
+      monitoringLookup = data;
+    }
+    if (!mcLookup?.found && !areaLookup?.found && !partnerLookup?.found && !circleLookup?.found && !regionLookup?.found && !monitoringLookup?.found) {
       return NextResponse.json(
-        { success: false, error: "Email ini belum terdaftar sebagai Admin MC, Admin Area, Partner Level, Circle, atau Region Level." },
+        { success: false, error: "Email ini belum terdaftar sebagai Admin MC, Admin Area, Partner Level, Circle, Region Level, atau Monitoring." },
         { status: 403 }
       );
+    }
+
+    // ── 2b. Pastikan auth user SUDAH ADA sebelum generateLink ──────────────
+    // FIX (bug "akun baru gagal login OTP percobaan pertama, baru berhasil
+    // setelah kirim ulang"): generateLink type:"magiclink" BUTUH auth user
+    // sudah eksis. Akun baru (Admin*/Monitoring) didaftarkan lewat mapping/
+    // panel - BUKAN /sandra/register - jadi auth user-nya belum terbentuk
+    // saat login pertama; generateLink gagal, lalu percobaan berikutnya
+    // (user sudah telanjur terbuat) baru sukses. Kita buat user-nya di sini
+    // (idempoten: abaikan kalau sudah ada) supaya percobaan PERTAMA langsung
+    // berhasil. email_confirm:true supaya magiclink langsung valid.
+    {
+      const { error: createErr } = await supabaseAdmin.auth.admin.createUser({
+        email: cleanEmail,
+        email_confirm: true,
+      });
+      if (createErr && !/already|registered|exist/i.test(createErr.message || "")) {
+        console.error("❌ [CREATE USER ERROR]", createErr);
+      }
     }
 
     // ── 3. Buat sesi Supabase Auth yang sah lewat Admin API resmi ──────────
