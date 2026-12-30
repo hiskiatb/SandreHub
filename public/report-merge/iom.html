@@ -1,0 +1,560 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>IOM Payout — Smart Mail Sumatera</title>
+<!-- IOM Payout: satu template umum untuk semua IOM Payout (ONO, Champions, Voucher Game, Adjustment, dst).
+     Isi di kiri, pratinjau di kanan. Hasil: draft PDF & Word untuk diupload ke e-approval kantor.
+     HTML surat dibuat di server (lib/smartMail/iom.js) dari isian di halaman ini. -->
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+<script>try { document.documentElement.setAttribute('data-theme', localStorage.getItem('rm-theme') || 'dark'); } catch (e) {}</script>
+<link rel="stylesheet" href="/report-merge/rm-pages.css">
+<script src="/report-merge/rm-shell.js"></script>
+<link rel="stylesheet" href="/report-merge/rm-sandra-theme.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<style>
+  .wrap.iom { max-width: 1640px; }
+  .iom-grid { display: grid; grid-template-columns: minmax(460px, 1fr) minmax(520px, 1.05fr); gap: 20px; align-items: start; }
+  .iom-preview { position: sticky; top: 12px; }
+  .iom-preview .panel { padding: 14px; }
+  .iom-preview iframe { width: 100%; height: calc(100vh - 150px); min-height: 600px; border: 1px solid var(--line2); border-radius: 10px; background: #e9ecef; }
+  .pv-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
+  .pv-head b { font-size: 14px; }
+  .pv-status { font-size: 12px; color: var(--muted); }
+  .panel { margin-bottom: 16px; }
+  .fld { margin-bottom: 12px; }
+  .fld > label { display: block; font-size: 12.5px; font-weight: 600; color: var(--ink2); margin-bottom: 5px; }
+  .fld small { display: block; color: var(--muted); font-size: 11.5px; margin-top: 4px; line-height: 1.5; }
+  .fld input[type=text], .fld input[type=date], .fld input[type=number], .fld textarea, .fld select { width: 100%; font: inherit; font-size: 13px; padding: 8px 10px; border-radius: var(--radius-sm); border: 1px solid var(--line2); background: var(--surf2); color: var(--ink); }
+  .fld textarea { min-height: 64px; resize: vertical; line-height: 1.45; }
+  .fld textarea.tsv { font-family: var(--font-data); font-size: 11.5px; min-height: 90px; white-space: pre; overflow-x: auto; tab-size: 18; }
+  .row3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 12px; }
+  .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .cek { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--ink2); margin: 0 14px 6px 0; cursor: pointer; }
+  .cek input { accent-color: var(--teal); }
+  .sec { border: 1px solid var(--line2); border-radius: 12px; padding: 14px; margin-bottom: 12px; background: var(--surf); }
+  .sec-head { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+  .sec-no { width: 26px; height: 26px; border-radius: 8px; background: var(--teal); color: #fff; font-weight: 700; display: grid; place-items: center; font-size: 13px; flex: none; }
+  .sec-head select { flex: 1; }
+  .sec-tools { display: flex; gap: 4px; }
+  .ico-btn { border: 1px solid var(--line2); background: var(--surf2); color: var(--ink); border-radius: 8px; padding: 5px 9px; cursor: pointer; font-size: 12px; }
+  .ico-btn:hover { border-color: var(--teal); color: var(--teal); }
+  .ico-btn.del:hover { border-color: var(--ioh-red); color: var(--ioh-red); }
+  .xl { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 6px 0 4px; font-size: 12px; }
+  .xl input[type=text] { width: 120px; padding: 6px 8px; font-size: 12px; }
+  .xl select { max-width: 200px; }
+  .add-row { display: flex; gap: 8px; flex-wrap: wrap; }
+  .ttd-card { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 12px; border: 1px solid var(--line2); border-radius: 10px; padding: 12px; margin-bottom: 10px; position: relative; }
+  .ttd-card .sec-tools { position: absolute; top: 8px; right: 8px; }
+  .vars { font-size: 11.5px; color: var(--muted); margin-top: 4px; }
+  .vars code { font-family: var(--font-data); background: var(--surf2); border: 1px solid var(--line2); border-radius: 5px; padding: 0 4px; cursor: pointer; }
+  .download { display: flex; gap: 10px; flex-wrap: wrap; }
+  .download .btn { flex: 1; min-width: 180px; }
+  .info { font-size: 12.5px; color: var(--muted); line-height: 1.6; margin-top: 10px; }
+  .err-box { display: none; margin-top: 10px; font-size: 12.5px; color: var(--bad-ink); background: var(--bad-bg); border: 1px solid var(--bad-bd); border-radius: 8px; padding: 8px 10px; }
+  .drafts { margin-top: 10px; display: none; }
+  .drafts .d { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 10px; border: 1px solid var(--line2); border-radius: 8px; margin-bottom: 6px; font-size: 12.5px; }
+  .drafts .d span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  @media (max-width: 1100px) { .iom-grid { grid-template-columns: 1fr; } .iom-preview { position: static; } }
+</style>
+</head>
+<body>
+<div id="rmTopbar"></div>
+
+<div class="wrap iom">
+  <div class="iom-grid">
+    <!-- ======================= KIRI: ISIAN ======================= -->
+    <div>
+      <div class="panel" id="panel1">
+        <h2>1. Mulai</h2>
+        <p class="hint">Pilih contoh yang paling mirip dengan IOM yang mau dibuat, lalu ubah isinya. Semua isian tersimpan otomatis di browser ini, jadi aman kalau halaman tertutup.</p>
+        <div class="row2">
+          <div class="fld"><label>Mulai dari contoh</label>
+            <select id="preset">
+              <option value="">— pilih —</option>
+              <option value="sdp">Nota Dinas SDP / Mitra IM3 - 3KIOSK (tabel per region, Ottocash/cash)</option>
+              <option value="mdi">IOM MDI / MPx (hitung PPN &amp; PPh 23 + lampiran per partner)</option>
+              <option value="kosong">Kosong</option>
+            </select>
+          </div>
+          <div class="fld"><label>Draft</label>
+            <div class="add-row">
+              <button class="btn btn-secondary btn-sm" type="button" id="btnSimpanDraft">💾 Simpan draft</button>
+              <button class="btn btn-secondary btn-sm" type="button" id="btnBukaDraft">📂 Buka draft</button>
+              <button class="btn btn-secondary btn-sm" type="button" id="btnExport" title="Simpan isian sebagai file .json (bisa dibuka di laptop lain)">⬇ .json</button>
+              <label class="btn btn-secondary btn-sm" style="cursor:pointer;" title="Buka file .json hasil ⬇ .json">⬆ .json<input type="file" id="fileImport" accept=".json,application/json" style="display:none;"></label>
+            </div>
+          </div>
+        </div>
+        <div class="drafts" id="draftList"></div>
+      </div>
+
+      <div class="panel" id="panel2">
+        <h2>2. Kop surat</h2>
+        <p class="hint">Bagian atas IOM: jenis dokumen, nomor, Kepada / Dari / Hal.</p>
+        <div class="row3">
+          <div class="fld"><label>Jenis dokumen</label><input type="text" id="f_jenis" list="jenisList"><datalist id="jenisList"><option value="INTER OFFICE MEMO"><option value="NOTA DINAS"></datalist></div>
+          <div class="fld"><label>Label kop</label><select id="f_bahasa"><option value="en">To / From / Subject</option><option value="id">Kepada / Dari / Hal</option></select></div>
+          <div class="fld"><label>Format angka di tabel pajak</label><select id="f_formatAngka"><option value="en">1,234,567</option><option value="id">1.234.567</option></select></div>
+        </div>
+        <div class="row2">
+          <div class="fld"><label>Nomor IOM</label><input type="text" id="f_nomor" placeholder="8225/P00-PHC0/IOM/2026"><label class="cek" style="margin-top:6px;"><input type="checkbox" id="f_tanpaNo"> tanpa tulisan "No."</label></div>
+          <div class="fld"><label>Dari</label><input type="text" id="f_dari" placeholder="SVP - Head of Prepaid Sales &amp; Distribution Sumatera"></div>
+        </div>
+        <div class="fld"><label>Kepada <span style="font-weight:400;color:var(--muted);">(1 baris = 1 penerima)</span></label><textarea id="f_kepada" rows="2" placeholder="EVP - Head of Circle Sumatera"></textarea></div>
+        <div class="fld"><label>Hal / Subject</label><input type="text" id="f_hal" placeholder="IOM Payout Tactical ONO MDI Sep-Oct 2026"></div>
+        <div class="row2">
+          <div class="fld"><label>Tempat</label><input type="text" id="f_tempat" placeholder="Medan"></div>
+          <div class="fld"><label>Tanggal</label><input type="date" id="f_tanggal"></div>
+        </div>
+      </div>
+
+      <div class="panel" id="panel3">
+        <h2>3. Isi IOM</h2>
+        <p class="hint">Tiap kotak = satu poin bernomor. Di kolom teks: baris yang diawali <b>- </b> jadi bullet, <b>a. </b> jadi sub-poin huruf, <b>**tebal**</b> jadi huruf tebal. Tabel: copy range dari Excel lalu paste di kotak tabel, atau ambil langsung dari file Excel.</p>
+        <div id="secList"></div>
+        <div class="add-row">
+          <button class="btn btn-secondary btn-sm" type="button" data-add="teks">＋ Poin teks</button>
+          <button class="btn btn-secondary btn-sm" type="button" data-add="tabel">＋ Poin dengan tabel</button>
+          <button class="btn btn-secondary btn-sm" type="button" data-add="pajak">＋ Hitung PPN &amp; PPh 23</button>
+        </div>
+      </div>
+
+      <div class="panel" id="panel4">
+        <h2>4. Penutup &amp; penandatangan</h2>
+        <p class="hint">Tanda tangan dilakukan di e-approval kantor, jadi di dokumen ini hanya tertulis label, jabatan, nama, dan NIK dengan ruang kosong untuk tanda tangan.</p>
+        <div class="fld"><label>Kalimat penutup (poin terakhir)</label><textarea id="f_penutup" rows="2"></textarea>
+          <label class="cek" style="margin-top:6px;"><input type="checkbox" id="f_penutupTanpaNomor"> tanpa nomor</label></div>
+        <div id="ttdList"></div>
+        <div class="add-row">
+          <select id="ttdPreset"><option value="">＋ Tambah penandatangan…</option></select>
+        </div>
+      </div>
+
+      <div class="panel" id="panel5">
+        <h2>5. Lampiran</h2>
+        <p class="hint">Halaman terpisah untuk rincian per partner (mis. Detailed Breakdown per MDI).</p>
+        <label class="cek"><input type="checkbox" id="l_aktif"> Pakai lampiran</label>
+        <div id="lampBox">
+          <div class="row2">
+            <div class="fld"><label>Judul halaman</label><input type="text" id="l_label" placeholder="ATTACHMENT"></div>
+            <div class="fld"><label>Keterangan</label><input type="text" id="l_judul" placeholder="Detailed Breakdown of … (amounts in IDR)"></div>
+          </div>
+          <div id="lampTabel"></div>
+          <div class="fld"><label>Catatan di bawah tabel</label><textarea id="l_catatan" rows="2"></textarea></div>
+        </div>
+      </div>
+
+      <div class="panel" id="panel6">
+        <h2>6. Unduh draft</h2>
+        <div class="download">
+          <button class="btn btn-primary" type="button" id="btnPdf">📄 Unduh PDF</button>
+          <button class="btn btn-secondary" type="button" id="btnDocx">📝 Unduh Word (.docx)</button>
+        </div>
+        <div class="err-box" id="errBox"></div>
+        <p class="info">PDF untuk langsung diupload ke e-approval. Word untuk kalau masih perlu diedit (font Indosat dipakai kalau terpasang di laptop). Nama file mengikuti nomor dan Hal.</p>
+      </div>
+    </div>
+
+    <!-- ======================= KANAN: PRATINJAU ======================= -->
+    <div class="iom-preview">
+      <div class="panel">
+        <div class="pv-head"><b>Pratinjau</b><span class="pv-status" id="pvStatus">—</span></div>
+        <iframe id="pv" title="Pratinjau IOM" sandbox="allow-same-origin"></iframe>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+(function () {
+  RmShell.topbar('iom', 'IOM Payout — draft Inter Office Memo / Nota Dinas', false);
+  var API = '/api/smart-mail/iom';
+  var KUNCI = 'sm-iom-aktif', KUNCI_DRAFT = 'sm-iom-draft';
+  var esc = function (s) { return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); };
+  var $ = function (id) { return document.getElementById(id); };
+  var hariIni = function () { var d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
+  var PENANDATANGAN = [];
+  // NIK penandatangan tidak disimpan di server: diingat di browser ini setelah diketik sekali.
+  var KUNCI_NIK = 'sm-iom-nik';
+  function nikTersimpan(nama) { try { return (JSON.parse(localStorage.getItem(KUNCI_NIK) || '{}'))[String(nama || '').toLowerCase()] || ''; } catch (e) { return ''; } }
+  function ingatNik(nama, nik) {
+    if (!nama) return;
+    try { var m = JSON.parse(localStorage.getItem(KUNCI_NIK) || '{}'); m[String(nama).toLowerCase()] = nik; localStorage.setItem(KUNCI_NIK, JSON.stringify(m)); } catch (e) {}
+  }
+
+  // ------------------------------------------------------------ contoh awal
+  // Contoh hanya berisi struktur & kalimat baku. Angka & nama partner diisi sendiri dari Excel.
+  var ttdDari = function (id, label) {
+    var p = PENANDATANGAN.find(function (x) { return x.id === id; }) || {};
+    return { label: label, jabatan: p.jabatan || '', nama: p.nama || '', nik: nikTersimpan(p.nama), lebar: false };
+  };
+  var PRESET = {
+    sdp: function () {
+      return {
+        jenis: 'NOTA DINAS', bahasa: 'id', formatAngka: 'id', tanpaNo: true, nomor: '', tempat: 'Medan', tanggal: hariIni(),
+        kepada: 'SVP – Head of Prepaid Sales & Distribution Circle Sumatera\nHead of Finance Operation', dari: 'Head of Channel Operation',
+        hal: 'Fee … Mitra IM3 - 3KIOSK Periode …',
+        bagian: [
+          { jenis: 'teks', judul: 'Reffering to :', isi: '- IOM … - Result of IOM … Permohonan Pengecekan Perhitungan …' },
+          { jenis: 'tabel', judul: 'Below is the amount of Fee … Mitra IM3 - 3KIOSK Periode … (Details Attached)', isi: '',
+            tabel: { isi: 'SDP\tBadan Usaha\t\tIndividual\t\tTotal Payment\t\nSDP\tQty\tTotal\tQty\tTotal\tQty All\tTotal All\nCENTRAL SUMATERA\t\t\t\t\t\t\nNORTH SUMATERA\t\t\t\t\t\t\nSOUTH SUMATERA\t\t\t\t\t\t\nTotal\t\t\t\t\t\t', header: 2 } },
+          { jenis: 'teks', judul: 'your support to :', isi: 'a. Create Requisition for payment in Ottocash for Individual Partners.\nb. Process payment in cash for Business Entities.\nc. The Tax Will be borne by Partners' },
+          { jenis: 'tabel', judul: 'The Source Budget refers to:', isi: '', tabel: { isi: 'Partner\tFee\tCC\tMTA/GL\nMITRA IM3\tDistribution Fee\t\t\n3KIOSK\tDistribution Fee\t\t', header: 1, penuh: false } },
+          { jenis: 'tabel', judul: 'With reference to the above, we would appreciate your assistance in processing the transfer to the bank detailed below for Ottocash', isi: '', tabel: { isi: 'Supplier ID\t\nBank\t\nRekening\t\nAtas nama\t', header: 0, penuh: false } },
+        ],
+        penutup: 'Thank you for your kind attention and approval.',
+        ttd: [ttdDari('rengga', 'Approved By:'), ttdDari('erna', 'Approved By:'), ttdDari('david', 'Approved By:')],
+        lampiran: { aktif: false, label: 'ATTACHMENT', judul: '', tabel: { isi: '', header: 1 }, catatan: '' },
+      };
+    },
+    mdi: function () {
+      return {
+        jenis: 'INTER OFFICE MEMO', bahasa: 'en', formatAngka: 'en', tanpaNo: false, nomor: '', tempat: 'Medan', tanggal: hariIni(),
+        kepada: 'EVP - Head of Circle Sumatera', dari: 'SVP - Head of Prepaid Sales & Distribution Sumatera',
+        hal: 'IOM Payout … MDI …',
+        bagian: [
+          { jenis: 'teks', judul: 'Refers to:', isi: '- Nodin No. …/P00-PHC0/IOM/2026 - …\n- IOM Result of ND No. …/P00-PHC0/IOM/2026 - …' },
+          { jenis: 'tabel', judul: '**MDI Fee … (3ID & IM3):**', isi: '- **MDI : IDR … (before tax)**',
+            tabel: { isi: 'Program (before tax)\t3ID\tIM3\tTotal\n…\t\t\t\nTOTAL\t\t\t', header: 1 },
+            catatan: 'Note:\n- Distribution fees are subject to a 12% VAT rate (calculated as 11/12 x 12%) and a 2% WHT23.' },
+          { jenis: 'pajak', judul: '**MDI Fee … (after VAT and WHT).**', isi: '',
+            pajak: { isi: '', vat: true, vatRate: 11, wht: true, whtRate: 2, ringkas: true, labelRingkas: 'MDI', kolomLabel: 'MDI' } },
+          { jenis: 'teks', judul: '', isi: 'In reference to the subject mentioned above, we hereby propose the payment of the MDI Fee after tax (including VAT, net of WHT) amounting to IDR {total_pajak} ({terbilang_pajak}).\n\nThe detailed breakdown for each MDI is enclosed in the Attachment. The payment is requested to be made via bank transfer to each MDI registered bank account.' },
+          { jenis: 'tabel', judul: 'The payment will be charged to the following budget reference:', isi: '', tabel: { isi: 'Partner\tFee\tCC\tMTA/GL\n\t\t\t', header: 1, penuh: false } },
+        ],
+        penutup: 'Thank you for your kind attention and approval.',
+        ttd: [ttdDari('rengga', 'Proposed by:'), ttdDari('erna', 'Approved by:'), ttdDari('david', 'Approved by:'), ttdDari('agus', 'Approved by:')],
+        lampiran: { aktif: true, label: 'ATTACHMENT', judul: 'Detailed Breakdown of MDI Fee … (amounts in IDR)', tabel: { isi: 'Partner Name\tAmount DPP\tVAT\tWHT\tTotal Transfer\n\t\t\t\t\nTOTAL\t\t\t\t', header: 1 }, catatan: '' },
+      };
+    },
+    kosong: function () {
+      return { jenis: 'INTER OFFICE MEMO', bahasa: 'en', formatAngka: 'en', nomor: '', tempat: 'Medan', tanggal: hariIni(), kepada: '', dari: '', hal: '',
+        bagian: [{ jenis: 'teks', judul: 'Refers to:', isi: '- ' }], penutup: 'Thank you for your kind attention and approval.', ttd: [],
+        lampiran: { aktif: false, label: 'ATTACHMENT', judul: '', tabel: { isi: '', header: 1 }, catatan: '' } };
+    },
+  };
+
+  var doc = null;
+  try { doc = JSON.parse(localStorage.getItem(KUNCI) || 'null'); } catch (e) { doc = null; }
+
+  // ------------------------------------------------------------ kop & field sederhana
+  var FIELDS = ['jenis', 'bahasa', 'formatAngka', 'nomor', 'dari', 'kepada', 'hal', 'tempat', 'tanggal', 'penutup'];
+  var CHECKS = ['tanpaNo', 'penutupTanpaNomor'];
+  function isiForm() {
+    FIELDS.forEach(function (k) { $('f_' + k).value = doc[k] == null ? '' : doc[k]; });
+    CHECKS.forEach(function (k) { $('f_' + k).checked = Boolean(doc[k]); });
+    doc.lampiran = doc.lampiran || { aktif: false, tabel: { isi: '', header: 1 } };
+    $('l_aktif').checked = Boolean(doc.lampiran.aktif);
+    $('l_label').value = doc.lampiran.label || '';
+    $('l_judul').value = doc.lampiran.judul || '';
+    $('l_catatan').value = doc.lampiran.catatan || '';
+    $('lampBox').style.display = doc.lampiran.aktif ? '' : 'none';
+    renderTabelEditor($('lampTabel'), doc.lampiran.tabel = doc.lampiran.tabel || { isi: '', header: 1 }, 'Tabel lampiran');
+    renderBagian();
+    renderTtd();
+  }
+  FIELDS.forEach(function (k) { $('f_' + k).addEventListener('input', function () { doc[k] = this.value; berubah(); }); });
+  CHECKS.forEach(function (k) { $('f_' + k).addEventListener('change', function () { doc[k] = this.checked; berubah(); }); });
+  $('l_aktif').addEventListener('change', function () { doc.lampiran.aktif = this.checked; $('lampBox').style.display = this.checked ? '' : 'none'; berubah(); });
+  ['label', 'judul', 'catatan'].forEach(function (k) { $('l_' + k).addEventListener('input', function () { doc.lampiran[k] = this.value; berubah(); }); });
+
+  // ------------------------------------------------------------ editor tabel (paste dari Excel / ambil dari file)
+  function keTsv(rows) {
+    return rows.map(function (r) {
+      return r.map(function (c) { c = String(c == null ? '' : c); return /[\t\n"]/.test(c) ? '"' + c.replace(/"/g, '""') + '"' : c; }).join('\t');
+    }).join('\n');
+  }
+  function renderTabelEditor(host, tabel, judul) {
+    host.innerHTML = '<div class="fld"><label>' + esc(judul) + ' <span style="font-weight:400;color:var(--muted);">(copy dari Excel lalu paste di sini)</span></label>'
+      + '<textarea class="tsv" spellcheck="false" placeholder="Blok range di Excel → Ctrl/Cmd+C → klik di sini → Ctrl/Cmd+V"></textarea>'
+      + '<div class="xl">atau dari file: <input type="file" accept=".xlsx,.xls,.xlsb,.csv"> <select style="display:none;"></select> <input type="text" placeholder="Range, mis. A1:L18" style="display:none;"> <button type="button" class="ico-btn" style="display:none;">Ambil</button></div>'
+      + '<div style="display:flex;flex-wrap:wrap;align-items:center;gap:4px 0;margin-top:4px;">'
+      + '<label class="cek">Baris judul kolom <input type="number" min="0" max="5" style="width:56px;padding:4px 6px;font-size:12px;"></label>'
+      + '<label class="cek"><input type="checkbox" data-k="tebalTotal"> baris TOTAL tebal</label>'
+      + '<label class="cek"><input type="checkbox" data-k="penuh"> lebar penuh</label>'
+      + '<label class="cek"><input type="checkbox" data-k="gabungHeader"> gabung judul kolom yang kosong</label></div>'
+      + '<small>Sel judul kolom yang kosong digabung dengan sel di kirinya (seperti merge di Excel). Angka ditulis apa adanya sesuai tampilan di Excel.</small></div>';
+    var ta = host.querySelector('textarea'), file = host.querySelector('input[type=file]'), sel = host.querySelector('select'),
+      range = host.querySelector('.xl input[type=text]'), ambil = host.querySelector('.xl button'), nHeader = host.querySelector('input[type=number]');
+    ta.value = tabel.isi || '';
+    nHeader.value = tabel.header == null ? 1 : tabel.header;
+    host.querySelectorAll('input[data-k]').forEach(function (c) { c.checked = tabel[c.dataset.k] !== false; c.addEventListener('change', function () { tabel[c.dataset.k] = c.checked; berubah(); }); });
+    ta.addEventListener('input', function () { tabel.isi = ta.value; berubah(); });
+    nHeader.addEventListener('input', function () { tabel.header = Number(nHeader.value) || 0; berubah(); });
+    var wb = null;
+    file.addEventListener('change', function () {
+      var f = file.files[0]; if (!f) return;
+      var rd = new FileReader();
+      rd.onload = function (e) {
+        try { wb = XLSX.read(new Uint8Array(e.target.result), { type: 'array', cellDates: true }); }
+        catch (err) { alert('File Excel tidak bisa dibaca: ' + err.message); return; }
+        sel.innerHTML = wb.SheetNames.map(function (n) { return '<option>' + esc(n) + '</option>'; }).join('');
+        sel.style.display = range.style.display = ambil.style.display = '';
+        var ref = wb.Sheets[wb.SheetNames[0]]['!ref']; range.value = ''; range.placeholder = 'Range, mis. ' + (ref || 'A1:L18');
+      };
+      rd.readAsArrayBuffer(f);
+    });
+    sel.addEventListener('change', function () { var ref = wb && wb.Sheets[sel.value]['!ref']; range.placeholder = 'Range, mis. ' + (ref || 'A1:L18'); });
+    ambil.addEventListener('click', function () {
+      if (!wb) return;
+      var ws = wb.Sheets[sel.value];
+      var opsi = { header: 1, raw: false, defval: '', blankrows: false };
+      if (range.value.trim()) opsi.range = range.value.trim().toUpperCase();
+      var rows;
+      try { rows = XLSX.utils.sheet_to_json(ws, opsi); } catch (err) { alert('Range tidak valid: ' + err.message); return; }
+      // buang kolom yang kosong semua
+      var lebar = 0; rows.forEach(function (r) { r.forEach(function (c, j) { if (String(c).trim()) lebar = Math.max(lebar, j + 1); }); });
+      rows = rows.map(function (r) { r = r.slice(0, lebar); while (r.length < lebar) r.push(''); return r; });
+      if (rows.length > 400) { if (!confirm(rows.length + ' baris akan dimasukkan. Lanjutkan?')) return; }
+      ta.value = tabel.isi = keTsv(rows);
+      berubah();
+    });
+  }
+
+  // ------------------------------------------------------------ poin bernomor
+  var JENIS = { teks: 'Teks', tabel: 'Teks + tabel', pajak: 'Hitung PPN & PPh 23' };
+  function renderBagian() {
+    var host = $('secList');
+    host.innerHTML = '';
+    var no = 0;
+    doc.bagian = doc.bagian || [];
+    doc.bagian.forEach(function (s, i) {
+      if (!s.tanpaNomor) no++;
+      var el = document.createElement('div');
+      el.className = 'sec';
+      el.innerHTML = '<div class="sec-head"><div class="sec-no">' + (s.tanpaNomor ? '·' : no) + '</div>'
+        + '<select data-f="jenis">' + Object.keys(JENIS).map(function (k) { return '<option value="' + k + '"' + (s.jenis === k ? ' selected' : '') + '>' + JENIS[k] + '</option>'; }).join('') + '</select>'
+        + '<div class="sec-tools"><button class="ico-btn" data-act="up" title="Naik">↑</button><button class="ico-btn" data-act="down" title="Turun">↓</button><button class="ico-btn" data-act="dup" title="Duplikat">⧉</button><button class="ico-btn del" data-act="del" title="Hapus">✕</button></div></div>'
+        + '<div class="fld"><label>Judul poin</label><input type="text" data-f="judul"></div>'
+        + '<div class="fld"><label>Teks</label><textarea data-f="isi" rows="3"></textarea>' + (s.jenis === 'pajak' ? '<div class="vars">Bisa dipakai di teks: <code>{total}</code> <code>{terbilang}</code> <code>{dpp}</code> <code>{vat}</code> <code>{wht}</code>. Di poin setelahnya: <code>{total_pajak}</code> <code>{terbilang_pajak}</code>.</div>' : '') + '</div>'
+        + '<div data-slot="tabel"></div>'
+        + '<div class="fld"><label>Catatan di bawah tabel</label><textarea data-f="catatan" rows="2"></textarea></div>'
+        + '<div><label class="cek"><input type="checkbox" data-c="tebal"> judul tebal</label><label class="cek"><input type="checkbox" data-c="tanpaNomor"> tanpa nomor</label><label class="cek"><input type="checkbox" data-c="halamanBaru"> mulai di halaman baru</label></div>';
+      el.querySelectorAll('[data-f]').forEach(function (inp) {
+        var k = inp.dataset.f;
+        inp.value = s[k] == null ? '' : s[k];
+        inp.addEventListener(inp.tagName === 'SELECT' ? 'change' : 'input', function () {
+          s[k] = inp.value; berubah();
+          if (k === 'jenis') renderBagian();
+        });
+      });
+      el.querySelectorAll('[data-c]').forEach(function (c) {
+        c.checked = Boolean(s[c.dataset.c]);
+        c.addEventListener('change', function () { s[c.dataset.c] = c.checked; berubah(); if (c.dataset.c === 'tanpaNomor') renderBagian(); });
+      });
+      var slot = el.querySelector('[data-slot=tabel]');
+      if (s.jenis === 'tabel') renderTabelEditor(slot, s.tabel = s.tabel || { isi: '', header: 1 }, 'Tabel');
+      if (s.jenis === 'pajak') renderPajakEditor(slot, s.pajak = s.pajak || { isi: '', vat: true, vatRate: 11, wht: true, whtRate: 2 });
+      if (s.jenis === 'teks') el.querySelector('[data-f=catatan]').parentNode.style.display = s.catatan ? '' : 'none';
+      el.querySelectorAll('[data-act]').forEach(function (b) {
+        b.addEventListener('click', function () {
+          var a = b.dataset.act;
+          if (a === 'del' && !confirm('Hapus poin ini?')) return;
+          if (a === 'up' && i > 0) doc.bagian.splice(i - 1, 0, doc.bagian.splice(i, 1)[0]);
+          if (a === 'down' && i < doc.bagian.length - 1) doc.bagian.splice(i + 1, 0, doc.bagian.splice(i, 1)[0]);
+          if (a === 'dup') doc.bagian.splice(i + 1, 0, JSON.parse(JSON.stringify(s)));
+          if (a === 'del') doc.bagian.splice(i, 1);
+          renderBagian(); berubah();
+        });
+      });
+      host.appendChild(el);
+    });
+  }
+  document.querySelectorAll('[data-add]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var j = b.dataset.add;
+      var s = { jenis: j, judul: '', isi: '' };
+      if (j === 'tabel') s.tabel = { isi: '', header: 1 };
+      if (j === 'pajak') s.pajak = { isi: '', vat: true, vatRate: 11, wht: true, whtRate: 2, ringkas: false };
+      doc.bagian.push(s); renderBagian(); berubah();
+    });
+  });
+
+  function renderPajakEditor(host, p) {
+    host.innerHTML = '<div class="fld"><label>Nilai DPP per partner / program <span style="font-weight:400;color:var(--muted);">(paste 2 kolom dari Excel: nama, DPP. Kolom ke-3 &amp; 4 opsional: VAT, WHT kalau sudah dihitung)</span></label>'
+      + '<textarea class="tsv" spellcheck="false" data-p="isi" placeholder="PT CONTOH SATU&#9;19077950&#10;PT CONTOH DUA&#9;1110000"></textarea>'
+      + '<div class="xl"><label class="cek"><input type="checkbox" data-pc="vat"> PPN (VAT)</label><input type="number" step="0.01" data-p="vatRate" style="width:80px;padding:4px 6px;font-size:12px;"> % dari DPP'
+      + '<label class="cek" style="margin-left:14px;"><input type="checkbox" data-pc="wht"> PPh 23 (WHT)</label><input type="number" step="0.01" data-p="whtRate" style="width:70px;padding:4px 6px;font-size:12px;"> %</div>'
+      + '<small>PPN 12% × 11/12 = 11% dari DPP. Dihitung per baris lalu dibulatkan, totalnya = jumlah per baris.</small></div>'
+      + '<div class="row2"><div class="fld"><label class="cek" style="margin:0 0 6px;"><input type="checkbox" data-pc="ringkas"> tampilkan 1 baris total saja</label><input type="text" data-p="labelRingkas" placeholder="Label baris, mis. MDI"></div>'
+      + '<div class="fld"><label>Judul kolom pertama</label><input type="text" data-p="kolomLabel" placeholder="Partner"></div></div>'
+      + '<div class="fld"><label>Ringkasan</label><div class="vars" data-ringkas>—</div></div>';
+    host.querySelectorAll('[data-p]').forEach(function (inp) {
+      var k = inp.dataset.p;
+      inp.value = p[k] == null ? '' : p[k];
+      inp.addEventListener('input', function () { p[k] = inp.type === 'number' ? (inp.value === '' ? '' : Number(inp.value)) : inp.value; berubah(); ringkas(); });
+    });
+    host.querySelectorAll('[data-pc]').forEach(function (c) {
+      var k = c.dataset.pc;
+      c.checked = k === 'ringkas' ? Boolean(p[k]) : p[k] !== false;
+      c.addEventListener('change', function () { p[k] = c.checked; berubah(); ringkas(); });
+    });
+    function ringkas() {
+      var n = 0, dpp = 0;
+      String(p.isi || '').split('\n').forEach(function (l) {
+        var c = l.split('\t'); if (c.length < 2 || !/\d/.test(c[1]) || /^total$/i.test(c[0].trim())) return;
+        n++; dpp += Number(String(c[1]).replace(/[^0-9-]/g, '')) || 0;
+      });
+      host.querySelector('[data-ringkas]').textContent = n ? n + ' baris, total DPP ' + dpp.toLocaleString('id-ID') + ' (hasil lengkap lihat pratinjau)' : 'Belum ada nilai.';
+    }
+    ringkas();
+  }
+
+  // ------------------------------------------------------------ penandatangan
+  function renderTtd() {
+    var host = $('ttdList');
+    host.innerHTML = '';
+    doc.ttd = doc.ttd || [];
+    doc.ttd.forEach(function (t, i) {
+      var el = document.createElement('div');
+      el.className = 'ttd-card';
+      el.innerHTML = '<div class="sec-tools"><button class="ico-btn" data-act="up">↑</button><button class="ico-btn" data-act="down">↓</button><button class="ico-btn del" data-act="del">✕</button></div>'
+        + '<div class="fld" style="margin:0;"><label>Label</label><input type="text" data-t="label" list="lblList"></div><div></div>'
+        + '<div class="fld" style="margin:0;"><label>Nama</label><input type="text" data-t="nama"></div>'
+        + '<div class="fld" style="margin:0;"><label>NIK</label><input type="text" data-t="nik"></div>'
+        + '<div class="fld" style="margin:0;grid-column:1 / span 2;"><label>Jabatan</label><input type="text" data-t="jabatan"></div>'
+        + '<label class="cek" style="grid-column:1 / span 2;"><input type="checkbox" data-tc="lebar"> satu baris sendiri</label>';
+      el.querySelectorAll('[data-t]').forEach(function (inp) {
+        inp.value = t[inp.dataset.t] || '';
+        inp.addEventListener('input', function () {
+          t[inp.dataset.t] = inp.value;
+          if (inp.dataset.t === 'nik') ingatNik(t.nama, inp.value);
+          if (inp.dataset.t === 'nama' && !t.nik) { var n = nikTersimpan(t.nama); if (n) { t.nik = n; el.querySelector('[data-t=nik]').value = n; } }
+          berubah();
+        });
+      });
+      var c = el.querySelector('[data-tc]'); c.checked = Boolean(t.lebar);
+      c.addEventListener('change', function () { t.lebar = c.checked; berubah(); });
+      el.querySelectorAll('[data-act]').forEach(function (b) {
+        b.addEventListener('click', function () {
+          var a = b.dataset.act;
+          if (a === 'up' && i > 0) doc.ttd.splice(i - 1, 0, doc.ttd.splice(i, 1)[0]);
+          if (a === 'down' && i < doc.ttd.length - 1) doc.ttd.splice(i + 1, 0, doc.ttd.splice(i, 1)[0]);
+          if (a === 'del') doc.ttd.splice(i, 1);
+          renderTtd(); berubah();
+        });
+      });
+      host.appendChild(el);
+    });
+    if (!document.getElementById('lblList')) {
+      var dl = document.createElement('datalist'); dl.id = 'lblList';
+      dl.innerHTML = '<option value="Proposed by:"><option value="Approved by:"><option value="Approved By:"><option value="Reviewed by:">';
+      document.body.appendChild(dl);
+    }
+  }
+  $('ttdPreset').addEventListener('change', function () {
+    var v = this.value; this.value = '';
+    if (!v) return;
+    doc.ttd.push(v === 'lain' ? { label: 'Approved by:', jabatan: '', nama: '', nik: '' } : ttdDari(v, doc.ttd.length ? 'Approved by:' : 'Proposed by:'));
+    renderTtd(); berubah();
+  });
+
+  // ------------------------------------------------------------ pratinjau & simpan otomatis
+  var timer = null, seq = 0;
+  function berubah() {
+    try { localStorage.setItem(KUNCI, JSON.stringify(doc)); } catch (e) {}
+    clearTimeout(timer);
+    $('pvStatus').textContent = 'menunggu…';
+    timer = setTimeout(pratinjau, 600);
+  }
+  async function pratinjau() {
+    var my = ++seq;
+    $('pvStatus').textContent = 'memperbarui…';
+    try {
+      var r = await fetch(API + '/preview', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ doc: doc }) });
+      var html = await r.text();
+      if (my !== seq) return;
+      if (!r.ok) { var j = {}; try { j = JSON.parse(html); } catch (e) {} throw new Error(j.error || ('HTTP ' + r.status)); }
+      var pv = $('pv');
+      var y = 0; try { y = pv.contentWindow.scrollY; } catch (e) {}
+      pv.srcdoc = html;
+      pv.onload = function () { try { pv.contentWindow.scrollTo(0, y); } catch (e) {} };
+      $('pvStatus').textContent = 'diperbarui ' + new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    } catch (e) {
+      if (my === seq) $('pvStatus').textContent = '⚠️ ' + e.message;
+    }
+  }
+
+  // ------------------------------------------------------------ unduh
+  async function unduh(jenis, btn) {
+    var teks = btn.textContent;
+    btn.disabled = true; btn.textContent = jenis === 'pdf' ? 'Membuat PDF…' : 'Membuat Word…';
+    $('errBox').style.display = 'none';
+    try {
+      var r = await fetch(API + '/' + jenis, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ doc: doc }) });
+      if (!r.ok) { var j = {}; try { j = await r.json(); } catch (e) {} throw new Error(j.error || ('HTTP ' + r.status)); }
+      var blob = await r.blob();
+      var cd = r.headers.get('Content-Disposition') || '';
+      var m = cd.match(/filename\*=UTF-8''([^;]+)/);
+      var nama = m ? decodeURIComponent(m[1]) : ('IOM Payout.' + jenis);
+      var url = URL.createObjectURL(blob);
+      var a = document.createElement('a'); a.href = url; a.download = nama; document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(function () { URL.revokeObjectURL(url); }, 30000);
+    } catch (e) {
+      $('errBox').textContent = 'Gagal: ' + e.message; $('errBox').style.display = 'block';
+    } finally { btn.disabled = false; btn.textContent = teks; }
+  }
+  $('btnPdf').addEventListener('click', function () { unduh('pdf', this); });
+  $('btnDocx').addEventListener('click', function () { unduh('docx', this); });
+
+  // ------------------------------------------------------------ contoh & draft
+  $('preset').addEventListener('change', function () {
+    var v = this.value; this.value = '';
+    if (!v) return;
+    if (doc && (doc.hal || doc.nomor) && !confirm('Isian sekarang akan diganti dengan contoh. Simpan draft dulu kalau masih perlu. Lanjutkan?')) return;
+    doc = PRESET[v](); isiForm(); berubah();
+  });
+  function bacaDraft() { try { return JSON.parse(localStorage.getItem(KUNCI_DRAFT) || '[]'); } catch (e) { return []; } }
+  $('btnSimpanDraft').addEventListener('click', function () {
+    var list = bacaDraft();
+    var nama = [String(doc.nomor || '').split('/')[0], doc.hal].filter(Boolean).join(' - ') || 'Tanpa judul';
+    var ada = list.findIndex(function (d) { return d.nama === nama; });
+    var item = { nama: nama, waktu: new Date().toISOString(), doc: JSON.parse(JSON.stringify(doc)) };
+    if (ada >= 0) list[ada] = item; else list.unshift(item);
+    try { localStorage.setItem(KUNCI_DRAFT, JSON.stringify(list.slice(0, 40))); } catch (e) { alert('Draft gagal disimpan (penyimpanan browser penuh). Pakai ⬇ .json.'); return; }
+    this.textContent = '✓ Tersimpan'; var b = this; setTimeout(function () { b.textContent = '💾 Simpan draft'; }, 1500);
+    if ($('draftList').style.display === 'block') tampilDraft();
+  });
+  function tampilDraft() {
+    var list = bacaDraft(), host = $('draftList');
+    host.style.display = 'block';
+    host.innerHTML = list.length ? list.map(function (d, i) {
+      return '<div class="d"><span title="' + esc(d.nama) + '">' + esc(d.nama) + ' <span style="color:var(--muted);">· ' + new Date(d.waktu).toLocaleString('id-ID') + '</span></span>'
+        + '<span><button class="ico-btn" data-buka="' + i + '">Buka</button> <button class="ico-btn del" data-hapus="' + i + '">✕</button></span></div>';
+    }).join('') : '<div class="d">Belum ada draft tersimpan.</div>';
+    host.querySelectorAll('[data-buka]').forEach(function (b) { b.addEventListener('click', function () { doc = JSON.parse(JSON.stringify(list[b.dataset.buka].doc)); isiForm(); berubah(); host.style.display = 'none'; }); });
+    host.querySelectorAll('[data-hapus]').forEach(function (b) { b.addEventListener('click', function () { if (!confirm('Hapus draft ini?')) return; list.splice(b.dataset.hapus, 1); localStorage.setItem(KUNCI_DRAFT, JSON.stringify(list)); tampilDraft(); }); });
+  }
+  $('btnBukaDraft').addEventListener('click', function () { if ($('draftList').style.display === 'block') $('draftList').style.display = 'none'; else tampilDraft(); });
+  $('btnExport').addEventListener('click', function () {
+    var nama = ([String(doc.nomor || '').split('/')[0], doc.hal].filter(Boolean).join(' - ') || 'IOM Payout').replace(/[\\/:*?"<>|]+/g, ' ');
+    var url = URL.createObjectURL(new Blob([JSON.stringify(doc, null, 2)], { type: 'application/json' }));
+    var a = document.createElement('a'); a.href = url; a.download = nama + '.json'; a.click(); setTimeout(function () { URL.revokeObjectURL(url); }, 10000);
+  });
+  $('fileImport').addEventListener('change', function () {
+    var f = this.files[0]; if (!f) return; var inp = this;
+    f.text().then(function (t) {
+      var d = JSON.parse(t);
+      if (!d || typeof d !== 'object' || !Array.isArray(d.bagian)) throw new Error('bukan file draft IOM');
+      doc = d; isiForm(); berubah();
+    }).catch(function (e) { alert('File tidak bisa dibuka: ' + e.message); }).finally(function () { inp.value = ''; });
+  });
+
+  // ------------------------------------------------------------ mulai
+  fetch(API + '/penandatangan').then(function (r) { return r.json(); }).then(function (j) {
+    PENANDATANGAN = (j && j.data) || [];
+  }).catch(function () {}).finally(function () {
+    $('ttdPreset').innerHTML = '<option value="">＋ Tambah penandatangan…</option>'
+      + PENANDATANGAN.map(function (p) { return '<option value="' + esc(p.id) + '">' + esc(p.nama + ' — ' + p.jabatan) + '</option>'; }).join('')
+      + '<option value="lain">Orang lain (isi sendiri)</option>';
+    if (!doc) doc = PRESET.mdi();
+    isiForm(); pratinjau();
+  });
+})();
+</script>
+</body>
+</html>
